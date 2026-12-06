@@ -10,6 +10,7 @@ reads cookies from a normal browser and never sends the sign-in token anywhere
 except the local gotohp config file.
 """
 
+import base64
 import hashlib
 import importlib
 import json
@@ -132,9 +133,14 @@ def sha256(path):
     return digest.hexdigest()
 
 
+def github_file(name):
+    url = f"https://api.github.com/repos/kidtaroi/photo-backup/contents/{name}?ref=main"
+    data = json.load(urllib.request.urlopen(url, timeout=20))
+    return base64.b64decode(data["content"]).decode("utf-8")
+
+
 def remote_checksum(name):
-    text = urllib.request.urlopen(CHECKSUM_URL, timeout=20).read().decode()
-    for line in text.splitlines():
+    for line in github_file("checksums.txt").splitlines():
         parts = line.split()
         if len(parts) == 2 and parts[1] == name:
             return parts[0].lower()
@@ -154,10 +160,12 @@ def self_update():
     emit("A newer version is available. Downloading it...")
     temp = local.with_suffix(local.suffix + ".download")
     try:
-        urllib.request.urlretrieve(UPDATE_URL, temp)
-        actual = sha256(temp)
-        if actual != expected:
-            raise RuntimeError(f"Checksum mismatch. Expected {expected[:16]}..., got {actual[:16]}...")
+        content = github_file("photo_backup.py")
+        with open(temp, "w", encoding="utf-8", newline="") as handle:
+            handle.write(content)
+        digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        if digest != expected:
+            raise RuntimeError(f"Checksum mismatch. Expected {expected[:16]}..., got {digest[:16]}...")
         os.replace(temp, local)
     finally:
         if temp.exists():
