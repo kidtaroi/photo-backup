@@ -404,7 +404,10 @@ def start_background():
         run(["launchctl", "bootout", f"gui/{uid}/{LAUNCH_LABEL}"])
         result = run(["launchctl", "bootstrap", f"gui/{uid}", str(plist)])
         if result.returncode != 0:
-            run(["launchctl", "load", "-w", str(plist)])
+            fallback = run(["launchctl", "load", "-w", str(plist)])
+            if fallback.returncode != 0:
+                detail = (fallback.stderr or result.stderr or "launchctl returned an error").strip()
+                raise RuntimeError(f"Could not start the background watcher: {detail[-300:]}")
     elif IS_WINDOWS:
         pythonw = Path(sys.executable)
         candidate = pythonw.with_name("pythonw.exe")
@@ -1054,10 +1057,23 @@ def check_account():
     emit("No active Google account found. Click Sign in with Google once.")
 
 
+def startup():
+    email = account_status()
+    if not email:
+        emit("No active Google account found. Click Sign in with Google once.")
+        return
+    bootstrap()
+    init_db()
+    start_background()
+    emit(f"Already signed in as {email}.")
+    emit("Background backups started.")
+
+
 def worker(action):
     handlers = {
         "signin": sign_in,
         "account": check_account,
+        "startup": startup,
         "iphone": iphone_instructions,
         "status": lambda: emit(status_text()),
         "stop": stop_background,
@@ -1227,7 +1243,7 @@ class App:
         self.root.destroy()
 
     def run(self):
-        self.root.after(800, lambda: self.start("account"))
+        self.root.after(800, lambda: self.start("startup"))
         self.root.after(1000, self.refresh_progress)
         self.root.mainloop()
 

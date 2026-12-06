@@ -12,7 +12,7 @@ One script that handles the whole backup workflow. Anyone who has this script ha
 
 **Linux:** run `python3 photo_backup.py`. Most Linux distributions include Python 3. If Tkinter is missing, install it with `sudo apt install python3-tk` or the equivalent for your distribution.
 
-The first run downloads only the uploader binary. When Android import is used, the app installs Android Platform Tools automatically and verifies the download. Sign-in uses your normal browser, then asks you to paste the `oauth_token` cookie into a hidden input box. Google blocks automated sign-in windows, so this manual step is the reliable path. The uploader checksum is verified before use. The app checks for an existing account at startup, so you only sign in once.
+The first run downloads only the uploader binary. When Android import is used, the app installs Android Platform Tools automatically and verifies the download. Sign-in uses your normal browser, then asks you to paste the `oauth_token` cookie into a hidden input box. Google blocks automated sign-in windows, so this manual step is the reliable path. The uploader checksum is verified before use. The app checks for an existing account at startup and starts the background watcher, so you only need to sign in once.
 
 ## Workflow
 

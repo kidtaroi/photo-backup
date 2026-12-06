@@ -24,7 +24,7 @@ You now have a folder called `photo-backup-main`. Keep it. The app files must st
    - If macOS says the app cannot be verified, open **System Settings > Privacy & Security** and click **Open Anyway**.
 3. If the Mac has an old Python, the launcher installs its own private Python first. This is normal and needs no action from you. It does not change the Mac's system Python.
 4. A window called **Photo Backup** opens.
-5. The app checks for an existing account. If it says **Already signed in**, skip to step 10.
+5. The app checks for an existing account and starts backups automatically if you are already signed in. If it says **Already signed in**, skip to step 10.
 6. Click **Sign in with Google**.
 7. Your normal browser opens. Sign in with your own throwaway Google account, then click **I agree**.
    - The sign-in page may keep spinning. That is normal.
@@ -41,7 +41,7 @@ You now have a folder called `photo-backup-main`. Keep it. The app files must st
 1. Open the `photo-backup-main` folder.
 2. Double-click **PhotoBackup.bat**.
    - The app uses its own private Python and downloads it if needed. This needs an internet connection. You do not need to install Python yourself.
-3. The app checks for an existing account. If it says **Already signed in**, skip to step 8.
+3. The app checks for an existing account and starts backups automatically if you are already signed in. If it says **Already signed in**, skip to step 8.
 4. Click **Sign in with Google**.
 5. Your normal browser opens. Sign in with your own throwaway Google account, then click **I agree**.
 6. Press **F12**, open **Application > Cookies > accounts.google.com**, and copy the **oauth_token** cookie value. Paste it into the hidden box in Photo Backup and press **OK**.
