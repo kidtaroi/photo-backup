@@ -191,14 +191,29 @@ def bootstrap():
     emit("Uploader ready.")
 
 
+def pip_install(package):
+    if run([sys.executable, "-m", "pip", "--version"]).returncode != 0:
+        run([sys.executable, "-m", "ensurepip", "--user"])
+    result = run([sys.executable, "-m", "pip", "install", "--user", package])
+    if result.returncode == 0:
+        return result
+    if "externally-managed-environment" not in result.stderr.lower():
+        return result
+    help_result = run([sys.executable, "-m", "pip", "install", "--help"])
+    if "--break-system-packages" in help_result.stdout:
+        return run([
+            sys.executable, "-m", "pip", "install", "--user",
+            "--break-system-packages", package,
+        ])
+    return result
+
+
 def ensure_browser():
     try:
         importlib.import_module("playwright")
     except ImportError:
         emit("Installing the private browser component (first time only)...")
-        result = run([sys.executable, "-m", "pip", "install", "--user", "playwright"])
-        if result.returncode != 0:
-            result = run([sys.executable, "-m", "pip", "install", "--user", "--break-system-packages", "playwright"])
+        result = pip_install("playwright")
         if result.returncode != 0:
             raise RuntimeError(f"Could not install Playwright: {result.stderr[-300:]}")
     if not BROWSER_MARKER.exists():
