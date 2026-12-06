@@ -25,7 +25,7 @@ You now have a folder called `photo-backup-main`. Keep it. The app files must st
 3. If the Mac has an old Python, the launcher installs its own private Python first. This is normal and needs no action from you. It does not change the Mac's system Python.
 4. A window called **Photo Backup** opens.
 5. Click **Sign in with Google**.
-6. A private browser window opens. Sign in with your own throwaway Google account, then click **I agree**.
+6. A private browser window opens, usually Firefox. Sign in with your own throwaway Google account, then click **I agree**.
    - The sign-in page may keep spinning. That is normal.
    - Go back to the Photo Backup window and wait for the message **Done**.
 7. A folder called `google-photos` appears on your Desktop.
@@ -37,7 +37,7 @@ You now have a folder called `photo-backup-main`. Keep it. The app files must st
 2. Double-click **PhotoBackup.bat**.
    - The app uses its own private Python and downloads it if needed. This needs an internet connection. You do not need to install Python yourself.
 3. Click **Sign in with Google**.
-4. A private browser window opens. Sign in with your own throwaway Google account, then click **I agree**.
+4. A private browser window opens, usually Firefox. Sign in with your own throwaway Google account, then click **I agree**.
 5. Go back to the Photo Backup window and wait for **Done**.
 6. A folder called `google-photos` appears on your Desktop.
 7. Copy photos or videos into that folder. They upload automatically in the background.

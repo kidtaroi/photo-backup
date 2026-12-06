@@ -253,10 +253,11 @@ def ensure_browser():
                 f"{sys.version_info.major}.{sys.version_info.minor}: {result.stderr[-300:]}"
             )
     if not BROWSER_MARKER.exists():
-        emit("Downloading Chromium for the private sign-in window...")
-        result = run([sys.executable, "-m", "playwright", "install", "chromium"])
-        if result.returncode != 0:
-            raise RuntimeError(f"Could not install Chromium: {result.stderr[-300:]}")
+        for browser in ("firefox", "chromium"):
+            emit(f"Downloading {browser} for the private sign-in window...")
+            result = run([sys.executable, "-m", "playwright", "install", browser])
+            if result.returncode != 0:
+                raise RuntimeError(f"Could not install {browser}: {result.stderr[-300:]}")
         BROWSER_MARKER.touch()
 
 
@@ -285,6 +286,32 @@ def config_path():
     return Path.home() / ".config/gotohp/gotohp.config"
 
 
+def launch_signin_context(playwright, profile):
+    try:
+        return playwright.firefox.launch_persistent_context(
+            profile,
+            headless=False,
+            firefox_user_prefs={"dom.webdriver.enabled": False, "useAutomationExtension": False},
+        )
+    except Exception:
+        pass
+
+    kwargs = dict(
+        headless=False,
+        args=["--no-first-run", "--no-default-browser-check", "--disable-blink-features=AutomationControlled"],
+        ignore_default_args=["--enable-automation"],
+    )
+    channels = ["chrome", "msedge"] if IS_WINDOWS else ["chrome"]
+    for channel in channels:
+        try:
+            return playwright.chromium.launch_persistent_context(
+                profile, channel=channel, **kwargs
+            )
+        except Exception:
+            continue
+    return playwright.chromium.launch_persistent_context(profile, **kwargs)
+
+
 def sign_in():
     bootstrap()
     ensure_browser()
@@ -293,8 +320,9 @@ def sign_in():
     emit("Opening a private sign-in window. Use the window that appears.")
     with tempfile.TemporaryDirectory(prefix="photo-backup-browser-") as profile:
         with sync_playwright() as playwright:
-            context = playwright.chromium.launch_persistent_context(
-                profile, headless=False, args=["--no-first-run"]
+            context = launch_signin_context(playwright, profile)
+            context.add_init_script(
+                "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
             )
             try:
                 page = context.pages[0] if context.pages else context.new_page()
