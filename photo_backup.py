@@ -191,20 +191,28 @@ def bootstrap():
     emit("Uploader ready.")
 
 
+def running_private_python():
+    path = str(Path(sys.executable).resolve()).lower()
+    return "photo-backup" in path or "photobackup" in path
+
+
 def pip_install(package):
     if run([sys.executable, "-m", "pip", "--version"]).returncode != 0:
         run([sys.executable, "-m", "ensurepip", "--user"])
-    result = run([sys.executable, "-m", "pip", "install", "--user", package])
+
+    command = [sys.executable, "-m", "pip", "install"]
+    if not running_private_python():
+        command.append("--user")
+    result = run(command + [package])
     if result.returncode == 0:
         return result
+
     if "externally-managed-environment" not in result.stderr.lower():
         return result
     help_result = run([sys.executable, "-m", "pip", "install", "--help"])
     if "--break-system-packages" in help_result.stdout:
-        return run([
-            sys.executable, "-m", "pip", "install", "--user",
-            "--break-system-packages", package,
-        ])
+        command.append("--break-system-packages")
+        return run(command + [package])
     return result
 
 

@@ -8,7 +8,7 @@ One script that handles the whole backup workflow. Anyone who has this script ha
 
 **macOS:** download `photo_backup.py` and `PhotoBackup.command` into the same folder, then double-click `PhotoBackup.command`. If the Mac's Python is older than 3.10, the launcher installs a private Python 3.12 into `~/.photo-backup/python` and uses that. It does not change the system Python.
 
-**Windows:** download `photo_backup.py` and `PhotoBackup.bat` into the same folder, then double-click `PhotoBackup.bat`. If Python 3 is not installed, the launcher downloads a private portable copy into `%LOCALAPPDATA%\PhotoBackup` and installs the components it needs. You do not need to install Python yourself.
+**Windows:** download `photo_backup.py` and `PhotoBackup.bat` into the same folder, then double-click `PhotoBackup.bat`. The launcher always uses a private portable Python in `%LOCALAPPDATA%\PhotoBackup`, downloading it if needed, and installs components directly into that interpreter. You do not need to install Python yourself.
 
 **Linux:** run `python3 photo_backup.py`. Most Linux distributions include Python 3. If Tkinter is missing, install it with `sudo apt install python3-tk` or the equivalent for your distribution.
 

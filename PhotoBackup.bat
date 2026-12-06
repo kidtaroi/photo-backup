@@ -2,32 +2,14 @@
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
-set "PY="
-where python >nul 2>&1
-if %ERRORLEVEL% equ 0 set "PY=python"
-if defined PY (
-  %PY% --version >nul 2>&1
-  if errorlevel 1 set "PY="
-)
-if not defined PY (
-  where py >nul 2>&1
-  if %ERRORLEVEL% equ 0 set "PY=py -3"
-)
-if defined PY (
-  %PY% --version >nul 2>&1
-  if errorlevel 1 set "PY="
-)
-
-if not defined PY (
-  echo Python 3 was not found. Installing a private portable copy...
-  call :install_python
-  if errorlevel 1 goto :failed
-  set "PY=%LOCALAPPDATA%\PhotoBackup\python\python.exe"
-)
-
-%PY% --version >nul 2>&1
+echo Preparing the private Python for Photo Backup...
+call :install_python
 if errorlevel 1 goto :failed
-%PY% "%~dp0photo_backup.py"
+set "PY=%LOCALAPPDATA%\PhotoBackup\python\python.exe"
+
+"%PY%" --version >nul 2>&1
+if errorlevel 1 goto :failed
+"%PY%" "%~dp0photo_backup.py"
 pause
 exit /b 0
 
@@ -49,7 +31,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "(Get-Content $pth) -replace '^#import site','import site' | Set-Content $pth;" ^
   "$getpip=Join-Path $env:TEMP 'get-pip.py';" ^
   "Invoke-WebRequest -Uri 'https://bootstrap.pypa.io/get-pip.py' -OutFile $getpip;" ^
-  "& '%PYEXE%' $getpip --user"
+  "& '%PYEXE%' $getpip"
 if errorlevel 1 (
   echo Could not install portable Python.
   exit /b 1

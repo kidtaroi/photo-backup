@@ -35,7 +35,7 @@ You now have a folder called `photo-backup-main`. Keep it. The app files must st
 
 1. Open the `photo-backup-main` folder.
 2. Double-click **PhotoBackup.bat**.
-   - If Python is not installed, the app downloads a private copy for you. This needs an internet connection.
+   - The app uses its own private Python and downloads it if needed. This needs an internet connection. You do not need to install Python yourself.
 3. Click **Sign in with Google**.
 4. A private browser window opens. Sign in with your own throwaway Google account, then click **I agree**.
 5. Go back to the Photo Backup window and wait for **Done**.
