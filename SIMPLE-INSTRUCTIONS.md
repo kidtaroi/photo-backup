@@ -1,0 +1,86 @@
+# Photo Backup — simple instructions
+
+These steps are for people who do not use GitHub. You do not need an account, and you do not need to know what Git is.
+
+## Download the app
+
+1. Open this address in a web browser:
+
+   https://github.com/kidtaroi/photo-backup
+
+2. Click the green **Code** button.
+3. Click **Download ZIP**.
+4. Wait for the download to finish. The file is usually called `photo-backup-main.zip`.
+5. Open the downloaded file:
+   - On macOS, double-click it. It unzips automatically.
+   - On Windows, right-click it and choose **Extract All**, then click **Extract**.
+
+You now have a folder called `photo-backup-main`. Keep it. The app files must stay together in that folder.
+
+## Use it on a Mac
+
+1. Open the `photo-backup-main` folder.
+2. Hold **Control**, click **PhotoBackup.command**, then choose **Open**.
+   - If macOS says the app cannot be verified, open **System Settings > Privacy & Security** and click **Open Anyway**.
+3. A window called **Photo Backup** opens.
+4. Click **Sign in with Google**.
+5. A private browser window opens. Sign in with your own throwaway Google account, then click **I agree**.
+   - The sign-in page may keep spinning. That is normal.
+   - Go back to the Photo Backup window and wait for the message **Done**.
+6. A folder called `google-photos` appears on your Desktop.
+7. Drag photos or videos into that folder. They upload automatically in the background.
+
+## Use it on Windows
+
+1. Open the `photo-backup-main` folder.
+2. Double-click **PhotoBackup.bat**.
+   - If Python is not installed, the app downloads a private copy for you. This needs an internet connection.
+3. Click **Sign in with Google**.
+4. A private browser window opens. Sign in with your own throwaway Google account, then click **I agree**.
+5. Go back to the Photo Backup window and wait for **Done**.
+6. A folder called `google-photos` appears on your Desktop.
+7. Copy photos or videos into that folder. They upload automatically in the background.
+
+## Add photos from a phone
+
+In the Photo Backup window, click **Add photos**.
+
+Choose one of these:
+
+- **Android phone, USB cable** — connect the phone by USB and allow USB debugging on the phone.
+- **Android phone, Wi-Fi** — turn on Wireless debugging in the phone's Developer options. Enter the phone IP, pairing port, pairing code, and connection port when the app asks.
+- **Manually paste photos into the folder** — opens the folder so you can copy files into it.
+
+Then choose which folders to scan:
+
+- Camera folders only, skipping screenshots and messaging images.
+- All photo folders except screenshots and messaging images.
+- Everything with photo or video extensions.
+
+The app shows a count before it copies anything.
+
+## Add photos from an iPhone
+
+- On a Mac, AirDrop photos into the `google-photos` folder, or click **Open Image Capture** and import from the connected iPhone.
+- On Windows, connect the iPhone by USB, open the **Photos** app, choose **Import**, and select the `google-photos` folder. iCloud for Windows also works: download the originals, then copy them into the folder.
+
+You can also click **Phone drop page on**, open the address shown in the window on your phone's browser, and pick photos there. Both devices must be on the same Wi-Fi network.
+
+## Check progress and clean up
+
+- **Check status** shows how many files uploaded and whether any are waiting to retry.
+- **Clean up uploaded files** shows a count, then moves verified local copies into `Deleted after upload`.
+- **Restore deleted files** moves them back if you changed your mind.
+- Files in `Deleted after upload` are permanently removed after 7 days.
+- Nothing is deleted from your phone.
+
+## Important safety notes
+
+- Use a throwaway Google account, not your main account.
+- This tool uses an unofficial method to back up at original quality without using storage quota. Google may block it at any time, and the method may violate Google's terms.
+- Keep another backup of photos that matter to you.
+- The first run downloads about 300 MB of components. Give it time and keep the internet on.
+
+## If something goes wrong
+
+Write down the exact message shown in the Photo Backup window and send it to whoever gave you this script. Do not delete the folder or the `google-photos` folder while trouble-shooting.

@@ -1,5 +1,7 @@
 # Photo Backup
 
+**New to GitHub?** Read [SIMPLE-INSTRUCTIONS.md](SIMPLE-INSTRUCTIONS.md) for plain download and usage steps.
+
 One script that handles the whole backup workflow. Anyone who has this script has the workflow: it downloads its own verified uploader, creates the photo folder, handles Google sign-in, uploads in the background, and removes only verified local copies.
 
 ## Use it
