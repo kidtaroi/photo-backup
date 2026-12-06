@@ -93,4 +93,8 @@ You can also click **Phone drop page on**, open the address shown in the window 
 
 ## If something goes wrong
 
-Write down the exact message shown in the Photo Backup window and send it to whoever gave you this script. Do not delete the folder or the `google-photos` folder while trouble-shooting.
+Click **Open log** in the app. The log file is `activity.log` in the hidden `.photo-backup` folder in your home folder. Each line records the time, whether the line is information or an error, and what happened. Send the last 20 lines to whoever gave you this script.
+
+Click **Run diagnostics** to show the app path, folders, account, uploader state, autostart state, and upload counts. You can also run `python3 photo_backup.py --doctor` in a terminal.
+
+Do not delete the app folder or the `google-photos` folder while troubleshooting.

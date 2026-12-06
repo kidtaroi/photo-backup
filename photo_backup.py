@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Photo Backup — one script that installs and runs itself.
 
-It downloads the verified uploader, opens a private browser for Google sign-in,
-creates the photo drop folder, imports photos from Android or manually, uploads
-them in the background, and removes only verified local copies.
+It downloads the verified uploader, creates the photo drop folder, handles
+Google sign-in, imports photos from Android or manually, uploads them in the
+background, and removes only verified local copies.
 
 One copy per person, with their own throwaway Google account. The script never
 reads cookies from a normal browser and never sends the sign-in token anywhere
 except the local gotohp config file.
+
+Run with --watch for the background watcher and --doctor for a diagnostics
+report. Set PHOTO_BACKUP_LOG=DEBUG to record per-file decisions.
 """
 
 import base64
@@ -25,6 +28,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import urllib.request
 import webbrowser
 import zipfile
@@ -52,6 +56,13 @@ DATA_DIR = Path.home() / ".photo-backup"
 BIN_DIR = DATA_DIR / "bin"
 DB_PATH = DATA_DIR / "gphotos.db"
 LOG_PATH = DATA_DIR / "activity.log"
+LOG_ARCHIVE = DATA_DIR / "activity.log.1"
+WATCH_OUT_PATH = DATA_DIR / "watcher.out"
+LOG_MAX_BYTES = 2 * 1024 * 1024
+LOG_LEVELS = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40}
+LOG_LEVEL = os.environ.get("PHOTO_BACKUP_LOG", "INFO").upper()
+if LOG_LEVEL not in LOG_LEVELS:
+    LOG_LEVEL = "INFO"
 LOCK_PATH = DATA_DIR / "watcher.lock"
 BROWSER_MARKER = DATA_DIR / "browser.ready"
 
@@ -109,7 +120,7 @@ ADB_DIR = DATA_DIR / "platform-tools"
 def emit(text):
     text = str(text)
     messages.put(text)
-    if UI is None:
+    if UI is None and "--watch" not in sys.argv:
         print(text, flush=True)
 
 
@@ -122,11 +133,14 @@ def run(cmd, *, stdin=None, timeout=None):
 
 def ensure_dirs():
     for folder in (DATA_DIR, BIN_DIR, DROP_DIR, TRASH_DIR):
-        folder.mkdir(parents=True, exist_ok=True)
+        if not folder.exists():
+            folder.mkdir(parents=True, exist_ok=True)
+            debug(f"Created folder {folder}")
     if IS_MAC:
         DESKTOP_ITEM.parent.mkdir(parents=True, exist_ok=True)
         if not DESKTOP_ITEM.exists() and not DESKTOP_ITEM.is_symlink():
             DESKTOP_ITEM.symlink_to(DROP_DIR, target_is_directory=True)
+            debug(f"Created Desktop shortcut {DESKTOP_ITEM} to {DROP_DIR}")
 
 
 def sha256(path):
@@ -157,6 +171,7 @@ def self_update():
     if not expected:
         raise RuntimeError("Checksum file did not list photo_backup.py.")
     current = sha256(local)
+    info(f"Update check. Local {current[:16]}..., remote {expected[:16]}...")
     if current == expected:
         emit("You already have the latest version.")
         return
@@ -171,6 +186,7 @@ def self_update():
         if digest != expected:
             raise RuntimeError(f"Checksum mismatch. Expected {expected[:16]}..., got {digest[:16]}...")
         os.replace(temp, local)
+        info(f"Updated {local} to {digest[:16]}...")
     finally:
         if temp.exists():
             temp.unlink()
@@ -186,8 +202,9 @@ def bootstrap():
     ensure_dirs()
     binary = bin_path()
     if binary.exists() and sha256(binary) == BIN_SHA:
+        debug(f"Uploader already verified at {binary}")
         return
-    emit(f"Downloading the verified uploader ({BIN_NAME})...")
+    info(f"Uploader missing or changed. Downloading {BIN_NAME} from {BIN_URL}")
     temp = BIN_DIR / (BIN_NAME + ".download")
     try:
         urllib.request.urlretrieve(BIN_URL, temp)
@@ -200,7 +217,7 @@ def bootstrap():
             temp.unlink()
     if not IS_WINDOWS:
         os.chmod(binary, 0o700)
-    emit("Uploader ready.")
+    info(f"Uploader ready at {binary}")
 
 
 def running_private_python():
@@ -357,22 +374,36 @@ def sign_in():
 def finish_sign_in(token):
     bootstrap()
     emit("Saving the account locally...")
+    debug(f"Received token with {len(token)} characters. The value is not written to the log.")
     result = run([str(bin_path()), "creds", "add", "-"], stdin=token + "\n")
     if result.returncode != 0:
+        error(f"Credential save failed with exit code {result.returncode}: {result.stderr[-300:]}")
         raise RuntimeError(f"Could not save credentials: {result.stderr[-300:]}")
+    debug(f"Credential save returned {result.returncode}")
 
     cfg = config_path()
     if cfg.exists() and not IS_WINDOWS:
         os.chmod(cfg, 0o600)
+    info(f"Credentials saved to {cfg}")
 
     init_db()
     start_background()
+    info(f"Signed in as {account_status() or 'unknown account'}")
     emit("Done. Drop photos into 'google-photos' on your Desktop.")
     emit(f"The real folder is {DROP_DIR}")
 
 
 def launch_agent_path():
     return Path.home() / "Library/LaunchAgents" / f"{LAUNCH_LABEL}.plist"
+
+
+def xml_escape(value):
+    return (
+        str(value)
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
 
 
 def start_background():
@@ -387,8 +418,8 @@ def start_background():
             '<plist version="1.0"><dict>\n'
             f'  <key>Label</key><string>{LAUNCH_LABEL}</string>\n'
             '  <key>ProgramArguments</key><array>\n'
-            f'    <string>{sys.executable}</string>\n'
-            f'    <string>{script}</string>\n'
+            f'    <string>{xml_escape(sys.executable)}</string>\n'
+            f'    <string>{xml_escape(script)}</string>\n'
             '    <string>--watch</string>\n'
             '  </array>\n'
             '  <key>EnvironmentVariables</key><dict>\n'
@@ -396,33 +427,45 @@ def start_background():
             '  </dict>\n'
             '  <key>RunAtLoad</key><true/>\n'
             '  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n'
-            f'  <key>StandardOutPath</key><string>{LOG_PATH}</string>\n'
-            f'  <key>StandardErrorPath</key><string>{LOG_PATH}</string>\n'
+            f'  <key>StandardOutPath</key><string>{xml_escape(WATCH_OUT_PATH)}</string>\n'
+            f'  <key>StandardErrorPath</key><string>{xml_escape(WATCH_OUT_PATH)}</string>\n'
             '</dict></plist>\n'
         )
+        debug(f"Wrote autostart job {plist} for {sys.executable} {script} --watch")
         uid = os.getuid()
         run(["launchctl", "bootout", f"gui/{uid}/{LAUNCH_LABEL}"])
         result = run(["launchctl", "bootstrap", f"gui/{uid}", str(plist)])
         if result.returncode != 0:
+            warning(f"launchctl bootstrap failed ({result.returncode}): {result.stderr.strip()[:200]}")
             fallback = run(["launchctl", "load", "-w", str(plist)])
             if fallback.returncode != 0:
                 detail = (fallback.stderr or result.stderr or "launchctl returned an error").strip()
                 raise RuntimeError(f"Could not start the background watcher: {detail[-300:]}")
+            info(f"Autostart job loaded with launchctl load: {plist}")
+        else:
+            info(f"Autostart job loaded: {plist}")
     elif IS_WINDOWS:
         pythonw = Path(sys.executable)
         candidate = pythonw.with_name("pythonw.exe")
         if candidate.exists():
             pythonw = candidate
         command = f'"{pythonw}" "{script}" --watch'
-        run(["schtasks", "/create", "/tn", TASK_NAME, "/tr", command, "/sc", "onlogon", "/f"])
-        run(["schtasks", "/run", "/tn", TASK_NAME])
+        created = run(["schtasks", "/create", "/tn", TASK_NAME, "/tr", command, "/sc", "onlogon", "/f"])
+        if created.returncode != 0:
+            raise RuntimeError(f"Could not create the background task: {created.stderr.strip()[-300:]}")
+        started = run(["schtasks", "/run", "/tn", TASK_NAME])
+        if started.returncode != 0:
+            raise RuntimeError(f"Could not start the background task: {started.stderr.strip()[-300:]}")
+        info(f"Autostart task created and started: {TASK_NAME}")
 
 
 def stop_background():
     if IS_MAC:
-        run(["launchctl", "bootout", f"gui/{os.getuid()}/{LAUNCH_LABEL}"])
+        result = run(["launchctl", "bootout", f"gui/{os.getuid()}/{LAUNCH_LABEL}"])
+        debug(f"launchctl bootout returned {result.returncode}")
     elif IS_WINDOWS:
-        run(["schtasks", "/end", "/tn", TASK_NAME])
+        result = run(["schtasks", "/end", "/tn", TASK_NAME])
+        debug(f"schtasks end returned {result.returncode}")
     emit("Background backups stopped.")
 
 
@@ -511,9 +554,11 @@ def ensure_adb():
         ADB_EXE = executable
         if not IS_WINDOWS:
             os.chmod(executable, 0o700)
+        debug(f"Using existing ADB at {executable}")
         return ADB_EXE
 
     emit("Installing Android Platform Tools for ADB...")
+    info("Downloading Android Platform Tools from dl.google.com")
     xml = urllib.request.urlopen(
         "https://dl.google.com/android/repository/repository2-3.xml", timeout=30
     ).read().decode("utf-8", "replace")
@@ -541,6 +586,7 @@ def ensure_adb():
                 digest.update(chunk)
         if digest.hexdigest() != checksum.group(1).strip():
             raise RuntimeError("Android Platform Tools failed checksum verification.")
+        debug(f"Platform Tools checksum verified: {checksum.group(1).strip()}")
 
         with zipfile.ZipFile(archive) as bundle:
             bundle.extractall(DATA_DIR)
@@ -548,6 +594,7 @@ def ensure_adb():
         ADB_EXE = executable
         if not IS_WINDOWS:
             os.chmod(executable, 0o700)
+        info(f"ADB installed at {executable}")
         emit("ADB installed.")
         return ADB_EXE
 
@@ -558,14 +605,15 @@ def adb_devices():
     ensure_adb()
     result = run([ADB_EXE, "devices"])
     if result.returncode != 0:
-        emit("ADB is not installed. On macOS run: brew install android-platform-tools")
-        emit("On Windows, install Android Platform Tools and add it to PATH.")
+        error(f"adb devices failed with exit code {result.returncode}: {result.stderr.strip()[:200]}")
+        emit("ADB did not respond. Check that the phone is unlocked and USB debugging is on.")
         return []
     devices = []
     for line in result.stdout.splitlines()[1:]:
         parts = line.split()
         if len(parts) >= 2 and parts[1] == "device":
             devices.append(parts[0])
+    info(f"ADB devices: {', '.join(devices) if devices else 'none'}")
     return devices
 
 
@@ -577,12 +625,15 @@ def scan_phone(serial):
         remotes = ["/sdcard/DCIM", "/sdcard/Pictures"]
     else:
         remotes = ["/sdcard/DCIM", "/sdcard/Pictures", "/sdcard/Download"]
+    info(f"Scanning device {serial} with scope {IMPORT_SCOPE}")
 
     found = []
     for remote in remotes:
         listing = run([ADB_EXE, "-s", serial, "shell", "find", remote, "-type", "f"])
         if listing.returncode != 0:
+            warning(f"Cannot read {remote} on the phone: {listing.stderr.strip()[:160]}")
             continue
+        count = 0
         for item in listing.stdout.splitlines():
             item = item.strip()
             if not item or Path(item).suffix.lower() not in MEDIA_SUFFIXES:
@@ -590,6 +641,8 @@ def scan_phone(serial):
             if IMPORT_SCOPE == "all_except" and any(part in item.lower() for part in EXCLUDED_FOLDER_PARTS):
                 continue
             found.append(item)
+            count += 1
+        info(f"Found {count} media files in {remote}")
 
     found = sorted(set(found))
     taken = {item.name for item in DROP_DIR.iterdir() if item.is_file()}
@@ -607,10 +660,12 @@ def scan_phone(serial):
         pairs.append((remote, local_name))
 
     if not pairs:
+        info(f"No new photos on the phone. {len(found)} media files found, all already in the folder.")
         emit("No new photos found on the phone.")
         return
 
     folders = sorted({str(Path(remote).parent) for remote, _ in pairs})
+    info(f"{len(pairs)} new files to copy from {len(folders)} folders. {len(found) - len(pairs)} already present.")
     emit(f"Found {len(pairs)} new photos in {len(folders)} folders.")
     for folder in folders:
         emit(f"  {folder}")
@@ -620,9 +675,13 @@ def scan_phone(serial):
         destination = DROP_DIR / local_name
         result = run([ADB_EXE, "-s", serial, "pull", remote, str(destination)])
         if result.returncode != 0:
+            warning(f"Failed to copy {local_name}: {result.stderr.strip()[:160]}")
             emit(f"Failed to copy {local_name}.")
+        else:
+            debug(f"Copied {remote} to {destination}")
         if index % 100 == 0:
             emit(f"Copied {index} of {len(pairs)}.")
+    info(f"Import finished. Copied {len(pairs)} files from {serial}.")
     emit("Import finished. The background watcher uploads them automatically.")
 
 
@@ -737,6 +796,7 @@ class DropHandler(BaseHTTPRequestHandler):
         ensure_dirs()
         taken = {item.name for item in DROP_DIR.iterdir() if item.is_file()}
         count = 0
+        saved = []
         for part in message.iter_parts():
             filename = part.get_filename()
             if not filename:
@@ -754,8 +814,10 @@ class DropHandler(BaseHTTPRequestHandler):
                 counter += 1
             taken.add(local_name)
             (DROP_DIR / local_name).write_bytes(data)
+            saved.append(local_name)
             count += 1
 
+        info(f"Web drop from {self.client_address[0]}: saved {count} files ({', '.join(saved[:10]) or 'none'})")
         emit(f"Web drop received {count} files.")
         self.send_html(
             "<!doctype html><html><body><h1>Uploaded " + str(count) + " files</h1>"
@@ -787,6 +849,7 @@ def start_web_drop():
         return
     _web_server = server
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    info(f"Phone drop page listening on {lan_ip()}:{WEB_PORT}")
     emit(f"Phone drop page: http://{lan_ip()}:{WEB_PORT}")
     emit("Open this address in a browser on a device on the same Wi-Fi.")
 
@@ -799,6 +862,7 @@ def stop_web_drop():
     _web_server.shutdown()
     _web_server.server_close()
     _web_server = None
+    info("Phone drop page stopped.")
     emit("Phone drop page stopped.")
 
 
@@ -812,16 +876,20 @@ def progress_info():
     connection = sqlite3.connect(DB_PATH)
     try:
         uploaded = {row[0]: row[1] for row in connection.execute("SELECT path, size FROM uploads")}
+        last_upload = connection.execute(
+            "SELECT name, uploaded_at FROM uploads ORDER BY uploaded_at DESC LIMIT 1"
+        ).fetchone()
+        last_retry = connection.execute(
+            "SELECT path, last_attempt FROM retry_queue ORDER BY last_attempt DESC LIMIT 1"
+        ).fetchone()
     finally:
         connection.close()
     done = sum(1 for item in paths if uploaded.get(str(item)) == item.stat().st_size)
     current = ""
-    if LOG_PATH.exists():
-        lines = LOG_PATH.read_text(encoding="utf-8", errors="replace").splitlines()
-        for line in reversed(lines[-20:]):
-            if "Uploaded " in line or "Failed " in line:
-                current = line.split(" ", 2)[-1]
-                break
+    if last_upload and (not last_retry or last_retry[1] <= last_upload[1]):
+        current = f"uploaded {last_upload[0]}"
+    elif last_retry:
+        current = f"waiting to retry {Path(last_retry[0]).name}"
     return done, len(paths), current
 
 
@@ -839,8 +907,10 @@ def restore_uploaded():
                 destination = DROP_DIR / f"{item.stem}_restored_{int(time.time())}{item.suffix}"
             item.rename(destination)
             moved += 1
+            debug(f"Restored {item.name} from {folder.name}")
         if not any(folder.iterdir()):
             folder.rmdir()
+    info(f"Restored {moved} files to the backup folder.")
     emit(f"Restored {moved} files to the backup folder.")
 
 
@@ -865,7 +935,7 @@ def clean_candidate_count():
 def acquire_lock():
     global _lock_handle
     ensure_dirs()
-    handle = open(LOCK_PATH, "w+")
+    handle = open(LOCK_PATH, "a+")
     try:
         if IS_WINDOWS:
             import msvcrt
@@ -876,17 +946,56 @@ def acquire_lock():
     except OSError:
         handle.close()
         return False
+    handle.seek(0)
+    handle.truncate()
     handle.write(str(os.getpid()))
     handle.flush()
     _lock_handle = handle
     return True
 
 
-def activity(message):
-    line = f"{datetime.now().isoformat(timespec='seconds')} {message}"
-    with open(LOG_PATH, "a", encoding="utf-8") as handle:
-        handle.write(line + "\n")
-    emit(message)
+def rotate_log():
+    try:
+        if LOG_PATH.exists() and LOG_PATH.stat().st_size > LOG_MAX_BYTES:
+            if LOG_ARCHIVE.exists():
+                LOG_ARCHIVE.unlink()
+            LOG_PATH.rename(LOG_ARCHIVE)
+    except OSError:
+        pass
+
+
+def log(level, message):
+    if LOG_LEVELS.get(level, 20) < LOG_LEVELS[LOG_LEVEL]:
+        return
+    stamp = datetime.now().isoformat(timespec="seconds")
+    role = "watcher" if "--watch" in sys.argv else "app"
+    line = f"{stamp} {level:<7} {role}[{os.getpid()}] {message}"
+    try:
+        rotate_log()
+        with open(LOG_PATH, "a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+    except OSError:
+        pass
+    if level in ("WARNING", "ERROR"):
+        emit(f"{level}: {message}")
+    else:
+        emit(message)
+
+
+def debug(message):
+    log("DEBUG", message)
+
+
+def info(message):
+    log("INFO", message)
+
+
+def warning(message):
+    log("WARNING", message)
+
+
+def error(message):
+    log("ERROR", message)
 
 
 def is_uploaded(path):
@@ -926,21 +1035,24 @@ def queue_retry(path, attempts):
 
 
 def upload_file(path):
+    debug(f"Uploader start for {path.name} ({path.stat().st_size} bytes)")
     result = run([str(bin_path()), "upload", "--no-tui", str(path)], timeout=900)
     text = result.stdout + result.stderr
+    debug(f"Uploader exit code {result.returncode} for {path.name}")
     if result.returncode == 0 and ('"success": true' in text or '"succeeded": 1' in text):
         match = re.search(r'"mediaKey"\s*:\s*"([^"]+)"', text)
         return True, match.group(1) if match else ""
-    error = ""
+    error_text = ""
     try:
         payload = json.loads(text[text.rfind("{"):])
         for item in payload.get("results", []):
             if item.get("error"):
-                error = str(item["error"])[:160]
+                error_text = str(item["error"])[:160]
                 break
     except Exception:
-        error = text[-160:]
-    return False, error
+        error_text = text[-160:]
+    debug(f"Uploader output for {path.name}: {text[-600:].strip()}")
+    return False, error_text
 
 
 def stable(path):
@@ -951,13 +1063,27 @@ def stable(path):
 
 def watch_loop():
     if not acquire_lock():
+        holder = ""
+        try:
+            holder = LOCK_PATH.read_text(encoding="utf-8").strip()
+        except OSError:
+            pass
+        warning(
+            f"Another watcher is already running (pid {holder or 'unknown'}). "
+            "This copy will not upload."
+        )
         emit("A watcher is already running for this copy of Photo Backup.")
         return
     bootstrap()
     init_db()
-    activity("Watcher started.")
+    info(
+        f"Watcher started. Python {sys.version.split()[0]}, "
+        f"scope {IMPORT_SCOPE}, drop folder {DROP_DIR}"
+    )
     while not stop_event.is_set():
         try:
+            needed = 0
+            scanned = 0
             for path in DROP_DIR.rglob("*"):
                 if stop_event.is_set():
                     break
@@ -965,14 +1091,24 @@ def watch_loop():
                     continue
                 if TRASH_DIR in path.parents or path.suffix.lower() not in MEDIA_SUFFIXES:
                     continue
+                scanned += 1
                 if is_uploaded(path):
+                    debug(f"Skipping {path.name}: already uploaded")
                     continue
                 if not stable(path):
+                    debug(f"Skipping {path.name}: still being copied")
                     continue
+                needed += 1
+                size = path.stat().st_size
+                started = time.time()
                 ok, detail = upload_file(path)
+                elapsed = time.time() - started
                 if ok:
                     save_upload(path, detail)
-                    activity(f"Uploaded {path.name}")
+                    info(
+                        f"Uploaded {path.name} ({size} bytes) in {elapsed:.1f}s, "
+                        f"media key {detail or 'unknown'}"
+                    )
                 else:
                     connection = sqlite3.connect(DB_PATH)
                     row = connection.execute(
@@ -981,11 +1117,12 @@ def watch_loop():
                     connection.close()
                     attempts = (row[0] if row else 0) + 1
                     queue_retry(path, attempts)
-                    activity(f"Failed {path.name} (attempt {attempts}): {detail}")
-        except Exception as exc:  # noqa: BLE001 - keep the watcher alive
-            activity(f"Watcher error: {exc}")
+                    warning(f"Failed {path.name} (attempt {attempts}): {detail}")
+            debug(f"Scan finished: {scanned} media files, {needed} needed upload.")
+        except Exception:  # noqa: BLE001 - keep the watcher alive
+            error(f"Watcher error: {traceback.format_exc().strip()}")
         stop_event.wait(30)
-    activity("Watcher stopped.")
+    info("Watcher stopped.")
 
 
 def status_text():
@@ -1028,6 +1165,7 @@ def clean_uploaded():
             target = target_dir / f"{path.stem}_{int(time.time())}{path.suffix}"
         path.rename(target)
         moved += 1
+        debug(f"Moved {path.name} to {target}")
 
     cutoff = datetime.now() - timedelta(days=7)
     purged = 0
@@ -1045,6 +1183,7 @@ def clean_uploaded():
                     purged += 1
             folder.rmdir()
 
+    info(f"Cleanup finished: moved {moved} verified files, purged {purged} files older than 7 days.")
     emit(f"Moved {moved} verified files to 'Deleted after upload'.")
     emit(f"Purged {purged} files older than 7 days.")
 
@@ -1052,21 +1191,94 @@ def clean_uploaded():
 def check_account():
     email = account_status()
     if email:
+        info(f"Account check: signed in as {email}")
         emit(f"Already signed in as {email}. You do not need to sign in again.")
         return
+    info("Account check: no saved account")
     emit("No active Google account found. Click Sign in with Google once.")
 
 
 def startup():
+    info(
+        f"App started. Python {sys.version.split()[0]}, app {Path(__file__).resolve()}, "
+        f"data {DATA_DIR}, drop {DROP_DIR}"
+    )
     email = account_status()
     if not email:
+        info("No saved account at startup")
         emit("No active Google account found. Click Sign in with Google once.")
         return
     bootstrap()
     init_db()
     start_background()
+    info(f"Startup finished for {email}")
     emit(f"Already signed in as {email}.")
     emit("Background backups started.")
+
+
+def open_log():
+    ensure_dirs()
+    if not LOG_PATH.exists():
+        LOG_PATH.touch()
+    if IS_MAC:
+        subprocess.run(["open", "-R", str(LOG_PATH)], check=False)
+    elif IS_WINDOWS:
+        subprocess.run(["explorer", "/select,", str(LOG_PATH)], check=False)
+    else:
+        subprocess.run(["xdg-open", str(LOG_PATH.parent)], check=False)
+    info(f"Log file opened: {LOG_PATH}")
+    emit(f"Log file: {LOG_PATH}")
+
+
+def doctor_report():
+    lines = [
+        "Photo Backup diagnostics",
+        f"Time: {datetime.now().isoformat(timespec='seconds')}",
+        f"App: {Path(__file__).resolve()}",
+        f"Platform: {sys.platform}, Python {sys.version.split()[0]}",
+        f"Data folder: {DATA_DIR}",
+        f"Drop folder: {DROP_DIR}",
+        f"Log file: {LOG_PATH}",
+        f"Log level: {LOG_LEVEL}",
+        f"Account: {account_status() or 'none'}",
+    ]
+    binary = bin_path()
+    if binary.exists():
+        state = "checksum ok" if sha256(binary) == BIN_SHA else "CHECKSUM MISMATCH"
+        lines.append(f"Uploader: {binary} ({state})")
+    else:
+        lines.append(f"Uploader: missing at {binary}")
+    lines.append(f"ADB: {'installed' if Path(adb_executable()).exists() else 'not installed'}")
+    if IS_MAC:
+        job = run(["launchctl", "print", f"gui/{os.getuid()}/{LAUNCH_LABEL}"])
+        running = job.returncode == 0 and "state = running" in job.stdout
+        lines.append(f"Autostart: {'running' if running else 'not running'} ({launch_agent_path()})")
+    elif IS_WINDOWS:
+        job = run(["schtasks", "/query", "/tn", TASK_NAME])
+        lines.append(f"Autostart: {'present' if job.returncode == 0 else 'missing'} ({TASK_NAME})")
+    try:
+        init_db()
+        connection = sqlite3.connect(DB_PATH)
+        try:
+            uploaded = connection.execute("SELECT COUNT(*) FROM uploads").fetchone()[0]
+            pending = connection.execute("SELECT COUNT(*) FROM retry_queue").fetchone()[0]
+        finally:
+            connection.close()
+        local = [
+            item for item in DROP_DIR.iterdir()
+            if item.is_file() and item.suffix.lower() in MEDIA_SUFFIXES
+        ]
+        lines.append(f"Uploaded files recorded: {uploaded}")
+        lines.append(f"Pending retries: {pending}")
+        lines.append(f"Files in drop folder: {len(local)}")
+    except Exception as exc:  # noqa: BLE001 - diagnostics must not crash
+        lines.append(f"Database check failed: {exc}")
+    return "\n".join(lines)
+
+
+def run_doctor():
+    for line in doctor_report().splitlines():
+        emit(line)
 
 
 def worker(action):
@@ -1078,6 +1290,8 @@ def worker(action):
         "status": lambda: emit(status_text()),
         "stop": stop_background,
         "start": lambda: (bootstrap(), init_db(), start_background(), emit("Background backups started.")),
+        "log": open_log,
+        "doctor": run_doctor,
         "import_wired": import_wired,
         "import_wireless": import_wireless,
         "import_manual": import_manual,
@@ -1091,7 +1305,8 @@ def worker(action):
     try:
         handlers[action]()
     except Exception as exc:  # noqa: BLE001 - show any failure in the window
-        emit(f"ERROR: {exc}")
+        debug(f"{action} traceback:\n{traceback.format_exc().strip()}")
+        error(f"{action} failed: {exc}")
 
 
 class App:
@@ -1100,23 +1315,23 @@ class App:
         UI = self
         self.root = tk.Tk()
         self.root.title("Photo Backup")
-        self.root.geometry("720x480")
+        self.root.geometry("760x560")
 
         intro = (
             "Back up photos from your phone or computer to Google Photos.\n\n"
             "Use your own throwaway Google account. Sign in once, add photos to the\n"
             "Desktop folder 'google-photos', and the app uploads them in the background.\n\n"
-            "Sign-in uses a private temporary browser. The app reads only the sign-in\n"
-            "cookie from that session and saves it locally with restricted permissions."
+            "Sign-in opens your normal browser and saves only the sign-in token, with\n"
+            "restricted permissions, in this computer's app data folder."
         )
-        tk.Label(self.root, text=intro, justify="left", wraplength=680).pack(padx=18, pady=10)
+        tk.Label(self.root, text=intro, justify="left", wraplength=720).pack(padx=18, pady=8)
 
         self.signin_button = tk.Button(self.root, text="Sign in with Google", command=lambda: self.start("signin"))
-        self.signin_button.pack(pady=4)
+        self.signin_button.pack(pady=3)
 
         buttons = tk.Frame(self.root)
-        buttons.pack(pady=4)
-        for label, command in [
+        buttons.pack(fill="x", padx=14, pady=3)
+        entries = [
             ("Add photos", self.choose_import),
             ("Clean up uploaded files", self.on_clean),
             ("Restore deleted files", lambda: self.start("restore")),
@@ -1128,12 +1343,18 @@ class App:
             ("Start backups", lambda: self.start("start")),
             ("Phone drop page on", lambda: self.start("web_start")),
             ("Phone drop page off", lambda: self.start("web_stop")),
+            ("Open log", lambda: self.start("log")),
+            ("Run diagnostics", lambda: self.start("doctor")),
             ("Check for updates", lambda: self.start("update")),
-        ]:
-            tk.Button(buttons, text=label, command=command).pack(side="left", padx=4, pady=3)
-
+        ]
         if IS_MAC:
-            tk.Button(buttons, text="Open Image Capture", command=lambda: self.start("image_capture")).pack(side="left", padx=4, pady=3)
+            entries.append(("Open Image Capture", lambda: self.start("image_capture")))
+        for index, (label, command) in enumerate(entries):
+            tk.Button(buttons, text=label, command=command, width=20).grid(
+                row=index // 3, column=index % 3, padx=3, pady=2, sticky="ew"
+            )
+        for column in range(3):
+            buttons.columnconfigure(column, weight=1)
 
         progress_frame = tk.Frame(self.root)
         progress_frame.pack(fill="x", padx=18, pady=(8, 2))
@@ -1143,10 +1364,12 @@ class App:
         self.progress_label = tk.Label(progress_frame, text="Idle", anchor="w")
         self.progress_label.pack(fill="x")
 
-        tk.Label(self.root, text="Status", font=("Helvetica", 10, "bold")).pack(anchor="w", padx=18, pady=(8, 2))
-        self.status = tk.Text(self.root, height=14, wrap="word")
+        tk.Label(self.root, text="Activity log", font=("Helvetica", 10, "bold")).pack(anchor="w", padx=18, pady=(8, 2))
+        self.status = tk.Text(self.root, height=12, wrap="word")
         self.status.pack(fill="both", expand=True, padx=18, pady=(0, 8))
         self.status.configure(state="disabled")
+        self.last_progress = None
+        info(f"Log file: {LOG_PATH}. Set PHOTO_BACKUP_LOG=DEBUG for per-file details.")
 
         self.root.protocol("WM_DELETE_WINDOW", self.close)
 
@@ -1232,6 +1455,9 @@ class App:
                 self.progress_label.configure(text=f"{done} of {total} files uploaded")
             else:
                 self.progress_label.configure(text="Idle — no files in the backup folder")
+            if (done, total) != self.last_progress:
+                debug(f"Progress {done} of {total} files uploaded.")
+                self.last_progress = (done, total)
             self.root.after(2000, self.refresh_progress)
         except tk.TclError:
             return
@@ -1249,7 +1475,9 @@ class App:
 
 
 if __name__ == "__main__":
-    if "--watch" in sys.argv:
+    if "--doctor" in sys.argv:
+        print(doctor_report())
+    elif "--watch" in sys.argv:
         watch_loop()
     else:
         App().run()

@@ -42,11 +42,31 @@ Use this page only on a trusted home network. It has no login and is not encrypt
 - **Clean up uploaded files** — preview, then move verified local files to trash.
 - **Restore deleted files** — move files back from `Deleted after upload`.
 - **Check status** — show upload count, pending retries, and recent uploads.
+- **Open log** — open the activity log.
+- **Run diagnostics** — show the app path, folders, account, uploader checksum state, autostart state, and upload counts.
 - **Open backup folder** — open `google-photos` in Finder or Explorer.
 - **Stop backups** / **Start backups** — stop or start the background watcher.
 - **Phone drop page on** / **off** — start or stop the local web uploader.
 - **Check for updates** — download a newer version only if its checksum matches. Configuration, database, and photos are preserved.
 - **Open Image Capture** (macOS only) — import straight from a connected iPhone.
+
+## Logs and diagnostics
+
+The app writes a structured log to `~/.photo-backup/activity.log`, or `%USERPROFILE%\.photo-backup\activity.log` on Windows. Each line records the time, the level, the process, and the message. The log rotates at 2 MB and keeps the previous file as `activity.log.1`. Unexpected crash output from the background watcher goes to `watcher.out` in the same folder.
+
+To record per-file decisions, start the app with debug logging:
+
+- macOS: `PHOTO_BACKUP_LOG=DEBUG ./PhotoBackup.command`
+- Windows: run `set PHOTO_BACKUP_LOG=DEBUG` in the same Command Prompt, then `PhotoBackup.bat`
+- Linux: `PHOTO_BACKUP_LOG=DEBUG python3 photo_backup.py`
+
+Click **Open log** to open the file, or click **Run diagnostics** to print a report in the window. The same report is available from a terminal:
+
+```
+python3 photo_backup.py --doctor
+```
+
+The report shows the app path, data folder, drop folder, saved account, uploader checksum state, ADB state, autostart state, and upload counts.
 
 ## Android setup
 
