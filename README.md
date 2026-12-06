@@ -12,7 +12,7 @@ One script that handles the whole backup workflow. Anyone who has this script ha
 
 **Linux:** run `python3 photo_backup.py`. Most Linux distributions include Python 3. If Tkinter is missing, install it with `sudo apt install python3-tk` or the equivalent for your distribution.
 
-The first run downloads Firefox and Chromium for sign-in and the uploader binary. Sign-in uses Firefox first, then Chrome or Edge if Firefox is unavailable. The uploader checksum is verified before use.
+The first run downloads only the uploader binary. Sign-in uses your normal browser, then asks you to paste the `oauth_token` cookie into a hidden input box. Google blocks automated sign-in windows, so this manual step is the reliable path. The uploader checksum is verified before use.
 
 ## Workflow
 

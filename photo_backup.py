@@ -26,6 +26,7 @@ import tempfile
 import threading
 import time
 import urllib.request
+import webbrowser
 from datetime import datetime, timedelta
 from email import policy
 from email.parser import BytesParser
@@ -313,41 +314,22 @@ def launch_signin_context(playwright, profile):
 
 
 def sign_in():
-    bootstrap()
-    ensure_browser()
-    from playwright.sync_api import sync_playwright
-
-    emit("Opening a private sign-in window. Use the window that appears.")
-    with tempfile.TemporaryDirectory(prefix="photo-backup-browser-") as profile:
-        with sync_playwright() as playwright:
-            context = launch_signin_context(playwright, profile)
-            context.add_init_script(
-                "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
-            )
-            try:
-                page = context.pages[0] if context.pages else context.new_page()
-                page.goto(SIGNIN_URL, timeout=60_000, wait_until="domcontentloaded")
-                emit("Sign in with your throwaway Google account, then click I agree.")
-                emit("The page may keep spinning. That is normal. Come back here afterward.")
-
-                deadline = time.time() + 300
-                token = None
-                while time.time() < deadline and not stop_event.is_set():
-                    for cookie in context.cookies():
-                        if cookie.get("name") == TOKEN_COOKIE and "accounts.google.com" in cookie.get("domain", ""):
-                            token = cookie.get("value")
-                            break
-                    if token:
-                        break
-                    time.sleep(1)
-            finally:
-                context.close()
-
+    webbrowser.open(SIGNIN_URL)
+    emit("A normal browser window opened. Sign in with your throwaway Google account.")
+    emit("Click I agree. The page may keep spinning; that is normal.")
+    emit("Then press F12 (Windows) or Command+Option+I (Mac).")
+    emit("Open Application/Storage > Cookies > accounts.google.com.")
+    emit("Copy the full value of the cookie named oauth_token.")
+    token = ask_secret("Paste the oauth_token cookie value here. The input is hidden.")
     if not token:
-        emit("No sign-in was detected. Nothing was changed. You can try again.")
+        emit("No token was entered. Nothing was changed.")
         return
+    finish_sign_in(token)
 
-    emit("Sign-in detected. Saving the account locally...")
+
+def finish_sign_in(token):
+    bootstrap()
+    emit("Saving the account locally...")
     result = run([str(bin_path()), "creds", "add", "-"], stdin=token + "\n")
     if result.returncode != 0:
         raise RuntimeError(f"Could not save credentials: {result.stderr[-300:]}")
@@ -438,6 +420,45 @@ def ask_string(prompt, title="Photo Backup"):
     def ask():
         answer["value"] = simpledialog.askstring(title, prompt, parent=UI.root)
         done.set()
+
+    UI.root.after(0, ask)
+    done.wait()
+    return answer.get("value")
+
+
+def ask_secret(prompt, title="Photo Backup"):
+    if UI is None:
+        return None
+    answer = {}
+    done = threading.Event()
+
+    def ask():
+        dialog = tk.Toplevel(UI.root)
+        dialog.title(title)
+        dialog.geometry("620x180")
+        tk.Label(dialog, text=prompt, wraplength=580, justify="left").pack(padx=14, pady=(14, 6))
+        value = tk.StringVar()
+        entry = tk.Entry(dialog, textvariable=value, show="*", width=80)
+        entry.pack(padx=14, pady=4)
+        entry.focus_set()
+
+        def confirm():
+            answer["value"] = value.get().strip()
+            done.set()
+            dialog.destroy()
+
+        def cancel():
+            answer["value"] = None
+            done.set()
+            dialog.destroy()
+
+        buttons = tk.Frame(dialog)
+        buttons.pack(pady=10)
+        tk.Button(buttons, text="OK", command=confirm).pack(side="left", padx=6)
+        tk.Button(buttons, text="Cancel", command=cancel).pack(side="left", padx=6)
+        dialog.transient(UI.root)
+        dialog.grab_set()
+        dialog.protocol("WM_DELETE_WINDOW", cancel)
 
     UI.root.after(0, ask)
     done.wait()
