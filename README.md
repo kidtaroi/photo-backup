@@ -6,32 +6,42 @@ One script that handles the whole backup workflow. Anyone who has this script ha
 
 **macOS:** download `photo_backup.py` and `PhotoBackup.command` into the same folder, then double-click `PhotoBackup.command`.
 
-**Windows:** download `photo_backup.py` and `PhotoBackup.bat` into the same folder, then double-click `PhotoBackup.bat`.
+**Windows:** download `photo_backup.py` and `PhotoBackup.bat` into the same folder, then double-click `PhotoBackup.bat`. If Python 3 is not installed, the launcher downloads a private portable copy into `%LOCALAPPDATA%\PhotoBackup` and installs the components it needs. You do not need to install Python yourself.
 
-You need Python 3. On macOS, use the system `python3` or install Python 3 from python.org. On Windows, install Python 3 from the Microsoft Store or python.org and select "Add Python to PATH" during setup.
+**Linux:** run `python3 photo_backup.py`. Most Linux distributions include Python 3. If Tkinter is missing, install it with `sudo apt install python3-tk` or the equivalent for your distribution.
 
 The first run downloads a Chromium browser for sign-in and the uploader binary. The uploader checksum is verified before use.
 
 ## Workflow
 
 1. Click **Sign in with Google**. A private browser window opens. Sign in with your own throwaway Google account and click **I agree**. The page may keep spinning; that is normal.
-2. Add photos by clicking **Add photos** and choosing one of these:
-   - **Android, USB cable** — uses wired ADB to copy `DCIM/Camera`.
-   - **Android, Wi-Fi** — uses wireless ADB. Enable Wireless debugging in Developer options, then enter the phone IP, pairing port, pairing code, and connection port when asked.
+2. Click **Add photos**. Choose the import method and which phone folders to scan:
+   - **Android, USB cable** — wired ADB.
+   - **Android, Wi-Fi** — wireless ADB. Enable Wireless debugging in Developer options, then enter the phone IP, pairing port, pairing code, and connection port when asked.
    - **Manually paste** — opens the folder. AirDrop from iPhone or copy from another computer.
-3. Photos in the folder upload automatically in the background. Auto-start is enabled at login.
-4. Click **Clean up uploaded files** to move verified local copies into `Deleted after upload`. They are permanently removed after 7 days. Nothing is deleted from the phone.
+   - Scan scope: camera folders only, all photo folders except screenshots and messaging images, or everything with photo and video extensions. The app shows a preview count before copying.
+3. Photos in the folder upload automatically in the background. Auto-start is enabled at login. The window shows upload progress and the last activity.
+4. Click **Clean up uploaded files** to preview and move verified local copies into `Deleted after upload`. Click **Restore deleted files** to move them back. Files older than 7 days are permanently removed. Nothing is deleted from the phone.
 
-On macOS, the Desktop item `google-photos` is a shortcut to `~/google-photos`. macOS privacy rules block background access to the real Desktop folder, so the app reads the home-directory folder through the shortcut. On Windows, the Desktop folder is real.
+On macOS, the Desktop item `google-photos` is a shortcut to `~/google-photos`. macOS privacy rules block background access to the real Desktop folder, so the app reads the home-directory folder through the shortcut. On Windows and Linux, the folder is real.
+
+## Phone drop page
+
+Click **Phone drop page on** to start a small web page on your local network. Open the displayed address in a phone browser and pick photos to upload. Click **Phone drop page off** when done.
+
+Use this page only on a trusted home network. It has no login and is not encrypted, but files stay on your computer and never leave the local network during the transfer.
 
 ## Buttons
 
 - **Sign in with Google** — one-time sign-in and starts background backups.
-- **Add photos** — choose wired ADB, wireless ADB, or manual copy.
-- **Clean up uploaded files** — move verified local files to trash, purge after 7 days.
+- **Add photos** — choose wired ADB, wireless ADB, manual copy, and scan scope.
+- **Clean up uploaded files** — preview, then move verified local files to trash.
+- **Restore deleted files** — move files back from `Deleted after upload`.
 - **Check status** — show upload count, pending retries, and recent uploads.
 - **Open backup folder** — open `google-photos` in Finder or Explorer.
 - **Stop backups** / **Start backups** — stop or start the background watcher.
+- **Phone drop page on** / **off** — start or stop the local web uploader.
+- **Check for updates** — download a newer version only if its checksum matches. Configuration, database, and photos are preserved.
 - **Open Image Capture** (macOS only) — import straight from a connected iPhone.
 
 ## Android setup
@@ -60,3 +70,10 @@ The uploader is an unsigned third-party binary from `xob0t/gotohp`. This script 
 ## Commands
 
 Run `python3 photo_backup.py --watch` to start the background watcher directly. The launchd agent and Windows scheduled task use this mode.
+
+## Repository files
+
+- `photo_backup.py` — the complete application.
+- `PhotoBackup.command` — macOS launcher.
+- `PhotoBackup.bat` — Windows launcher with portable Python bootstrap.
+- `checksums.txt` — SHA-256 checksum used by **Check for updates**.

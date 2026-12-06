@@ -17,17 +17,29 @@ import os
 import queue
 import re
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-import tkinter as tk
 import urllib.request
 from datetime import datetime, timedelta
+from email import policy
+from email.parser import BytesParser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from tkinter import simpledialog
+
+try:
+    import tkinter as tk
+    from tkinter import messagebox, simpledialog, ttk
+except ImportError:
+    print("Tkinter is missing. Install Python with Tk support:")
+    print("  Linux: sudo apt install python3-tk")
+    print("  macOS: install Python from python.org")
+    print("  Windows: install Python from python.org with tcl/tk enabled")
+    sys.exit(1)
 
 IS_MAC = sys.platform == "darwin"
 IS_WINDOWS = sys.platform == "win32"
@@ -64,6 +76,14 @@ SIGNIN_URL = "https://accounts.google.com/embedded/setup/v2/android"
 TOKEN_COOKIE = "oauth_token"
 LAUNCH_LABEL = "com.photobackup.watcher"
 TASK_NAME = "PhotoBackup"
+UPDATE_URL = "https://raw.githubusercontent.com/kidtaroi/photo-backup/main/photo_backup.py"
+CHECKSUM_URL = "https://raw.githubusercontent.com/kidtaroi/photo-backup/main/checksums.txt"
+WEB_PORT = 8765
+
+EXCLUDED_FOLDER_PARTS = (
+    "screenshot", "whatsapp", "messenger", "messages", "signal",
+    "telegram", "twitter", "instagram", "snapchat",
+)
 
 MEDIA_SUFFIXES = {
     ".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".gif", ".bmp",
@@ -77,6 +97,8 @@ messages = queue.Queue()
 stop_event = threading.Event()
 UI = None
 _lock_handle = None
+IMPORT_SCOPE = "camera"
+_web_server = None
 
 
 def emit(text):
@@ -108,6 +130,40 @@ def sha256(path):
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def remote_checksum(name):
+    text = urllib.request.urlopen(CHECKSUM_URL, timeout=20).read().decode()
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1] == name:
+            return parts[0].lower()
+    return ""
+
+
+def self_update():
+    local = Path(__file__).resolve()
+    expected = remote_checksum("photo_backup.py")
+    if not expected:
+        raise RuntimeError("Checksum file did not list photo_backup.py.")
+    current = sha256(local)
+    if current == expected:
+        emit("You already have the latest version.")
+        return
+
+    emit("A newer version is available. Downloading it...")
+    temp = local.with_suffix(local.suffix + ".download")
+    try:
+        urllib.request.urlretrieve(UPDATE_URL, temp)
+        actual = sha256(temp)
+        if actual != expected:
+            raise RuntimeError(f"Checksum mismatch. Expected {expected[:16]}..., got {actual[:16]}...")
+        os.replace(temp, local)
+    finally:
+        if temp.exists():
+            temp.unlink()
+    emit("Updated. Close and reopen Photo Backup to use the new version.")
+    emit("Your credentials, database, and photos were left untouched.")
 
 
 def bin_path():
@@ -323,34 +379,60 @@ def adb_devices():
     return devices
 
 
-def pull_camera_photos(serial):
+def scan_phone(serial):
     ensure_dirs()
-    listing = None
-    for remote in ("/sdcard/DCIM/Camera", "/storage/emulated/0/DCIM/Camera"):
-        attempt = run(["adb", "-s", serial, "shell", "ls", remote])
-        if attempt.returncode == 0 and attempt.stdout.strip():
-            listing = (remote, attempt.stdout)
-            break
-    if not listing:
-        emit("Could not list the camera folder on the phone.")
+    if IMPORT_SCOPE == "camera":
+        remotes = ["/sdcard/DCIM/Camera", "/storage/emulated/0/DCIM/Camera"]
+    elif IMPORT_SCOPE == "all_except":
+        remotes = ["/sdcard/DCIM", "/sdcard/Pictures"]
+    else:
+        remotes = ["/sdcard/DCIM", "/sdcard/Pictures", "/sdcard/Download"]
+
+    found = []
+    for remote in remotes:
+        listing = run(["adb", "-s", serial, "shell", "find", remote, "-type", "f"])
+        if listing.returncode != 0:
+            continue
+        for item in listing.stdout.splitlines():
+            item = item.strip()
+            if not item or Path(item).suffix.lower() not in MEDIA_SUFFIXES:
+                continue
+            if IMPORT_SCOPE == "all_except" and any(part in item.lower() for part in EXCLUDED_FOLDER_PARTS):
+                continue
+            found.append(item)
+
+    found = sorted(set(found))
+    taken = {item.name for item in DROP_DIR.iterdir() if item.is_file()}
+    pairs = []
+    for remote in found:
+        name = Path(remote).name
+        if name in taken:
+            continue
+        local_name = name
+        counter = 1
+        while local_name in taken:
+            local_name = f"{Path(name).stem}_{counter}{Path(name).suffix}"
+            counter += 1
+        taken.add(local_name)
+        pairs.append((remote, local_name))
+
+    if not pairs:
+        emit("No new photos found on the phone.")
         return
 
-    remote, output = listing
-    names = [n.strip() for n in output.splitlines()]
-    names = [n for n in names if Path(n).suffix.lower() in MEDIA_SUFFIXES]
-    names = [n for n in names if not (DROP_DIR / n).exists()]
-    if not names:
-        emit("No new camera photos found on the phone.")
-        return
+    folders = sorted({str(Path(remote).parent) for remote, _ in pairs})
+    emit(f"Found {len(pairs)} new photos in {len(folders)} folders.")
+    for folder in folders:
+        emit(f"  {folder}")
+    emit("Copying now...")
 
-    emit(f"Found {len(names)} new photos on device {serial}.")
-    paths = [f"{remote}/{n}" for n in names]
-    for i in range(0, len(paths), 150):
-        chunk = paths[i:i + 150]
-        result = run(["adb", "-s", serial, "pull", *chunk, str(DROP_DIR)])
+    for index, (remote, local_name) in enumerate(pairs, 1):
+        destination = DROP_DIR / local_name
+        result = run(["adb", "-s", serial, "pull", remote, str(destination)])
         if result.returncode != 0:
-            emit(f"Pull failed for batch {i // 150 + 1}.")
-        emit(f"Copied {min(i + 150, len(paths))} of {len(paths)}.")
+            emit(f"Failed to copy {local_name}.")
+        if index % 100 == 0:
+            emit(f"Copied {index} of {len(pairs)}.")
     emit("Import finished. The background watcher uploads them automatically.")
 
 
@@ -366,7 +448,7 @@ def import_wired():
             emit("Import cancelled.")
             return
         serial = answer.strip()
-    pull_camera_photos(serial)
+    scan_phone(serial)
 
 
 def import_wireless():
@@ -393,7 +475,7 @@ def import_wireless():
     if not target:
         emit("Wireless device not connected. Check the IP and try again.")
         return
-    pull_camera_photos(target)
+    scan_phone(target)
 
 
 def import_manual():
@@ -405,6 +487,188 @@ def import_manual():
         emit("iPhone: connect by USB, open Photos > Import, and choose this folder.")
         emit("You can also use iCloud for Windows, then copy downloads into this folder.")
     emit("Once files appear in the folder, they upload automatically.")
+
+
+DROP_PAGE = """<!doctype html>
+<html><head><meta charset="utf-8"><title>Photo Backup</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+body{font-family:system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 1rem}
+h1{font-size:1.4rem} input,button{font-size:1rem;padding:.6rem;margin:.4rem 0}
+button{background:#1558d6;color:#fff;border:0;border-radius:4px}
+small{color:#666}
+</style></head><body>
+<h1>Photo Backup</h1>
+<p>Choose photos or videos and upload them to the backup folder.</p>
+<form action="/upload" method="post" enctype="multipart/form-data">
+<input type="file" name="files" multiple accept="image/*,video/*"><br>
+<button type="submit">Upload</button>
+</form>
+<p><small>Use this page only on your home Wi-Fi. Files stay on your computer.</small></p>
+</body></html>"""
+
+
+class DropHandler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        return
+
+    def send_html(self, body, status=200):
+        data = body.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        self.send_html(DROP_PAGE)
+
+    def do_POST(self):
+        if self.path.split("?")[0] != "/upload":
+            self.send_html("Not found", 404)
+            return
+        length = int(self.headers.get("Content-Length", "0"))
+        if length <= 0 or length > 500 * 1024 * 1024:
+            self.send_html("No files or file too large.", 400)
+            return
+        content_type = self.headers.get("Content-Type", "")
+        match = re.search(r'boundary=(?:"([^"]+)"|([^;]+))', content_type)
+        if not match:
+            self.send_html("Invalid upload.", 400)
+            return
+        boundary = (match.group(1) or match.group(2)).strip()
+        body = self.rfile.read(length)
+        message = BytesParser(policy=policy.default).parsebytes(
+            ("Content-Type: multipart/form-data; boundary=" + boundary + "\r\n"
+             "MIME-Version: 1.0\r\n\r\n").encode() + body
+        )
+
+        ensure_dirs()
+        taken = {item.name for item in DROP_DIR.iterdir() if item.is_file()}
+        count = 0
+        for part in message.iter_parts():
+            filename = part.get_filename()
+            if not filename:
+                continue
+            data = part.get_payload(decode=True)
+            if not data:
+                continue
+            name = Path(filename).name
+            if Path(name).suffix.lower() not in MEDIA_SUFFIXES:
+                continue
+            local_name = name
+            counter = 1
+            while local_name in taken:
+                local_name = f"{Path(name).stem}_{counter}{Path(name).suffix}"
+                counter += 1
+            taken.add(local_name)
+            (DROP_DIR / local_name).write_bytes(data)
+            count += 1
+
+        emit(f"Web drop received {count} files.")
+        self.send_html(
+            "<!doctype html><html><body><h1>Uploaded " + str(count) + " files</h1>"
+            '<p><a href="/">Upload more</a></p></body></html>'
+        )
+
+
+def lan_ip():
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.connect(("8.8.8.8", 80))
+        address = sock.getsockname()[0]
+        sock.close()
+        return address
+    except OSError:
+        return socket.gethostbyname(socket.gethostname())
+
+
+def start_web_drop():
+    global _web_server
+    if _web_server is not None:
+        emit(f"Phone drop page is already running at http://{lan_ip()}:{WEB_PORT}")
+        return
+    ensure_dirs()
+    try:
+        server = ThreadingHTTPServer(("0.0.0.0", WEB_PORT), DropHandler)
+    except OSError as exc:
+        emit(f"Could not start the drop page on port {WEB_PORT}: {exc}")
+        return
+    _web_server = server
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    emit(f"Phone drop page: http://{lan_ip()}:{WEB_PORT}")
+    emit("Open this address in a browser on a device on the same Wi-Fi.")
+
+
+def stop_web_drop():
+    global _web_server
+    if _web_server is None:
+        emit("Phone drop page is not running.")
+        return
+    _web_server.shutdown()
+    _web_server.server_close()
+    _web_server = None
+    emit("Phone drop page stopped.")
+
+
+def progress_info():
+    ensure_dirs()
+    init_db()
+    paths = [
+        item for item in DROP_DIR.iterdir()
+        if item.is_file() and not item.name.startswith(".") and item.suffix.lower() in MEDIA_SUFFIXES
+    ]
+    connection = sqlite3.connect(DB_PATH)
+    try:
+        uploaded = {row[0]: row[1] for row in connection.execute("SELECT path, size FROM uploads")}
+    finally:
+        connection.close()
+    done = sum(1 for item in paths if uploaded.get(str(item)) == item.stat().st_size)
+    current = ""
+    if LOG_PATH.exists():
+        lines = LOG_PATH.read_text(encoding="utf-8", errors="replace").splitlines()
+        for line in reversed(lines[-20:]):
+            if "Uploaded " in line or "Failed " in line:
+                current = line.split(" ", 2)[-1]
+                break
+    return done, len(paths), current
+
+
+def restore_uploaded():
+    ensure_dirs()
+    moved = 0
+    for folder in sorted(TRASH_DIR.iterdir()):
+        if not folder.is_dir():
+            continue
+        for item in folder.iterdir():
+            if not item.is_file():
+                continue
+            destination = DROP_DIR / item.name
+            if destination.exists():
+                destination = DROP_DIR / f"{item.stem}_restored_{int(time.time())}{item.suffix}"
+            item.rename(destination)
+            moved += 1
+        if not any(folder.iterdir()):
+            folder.rmdir()
+    emit(f"Restored {moved} files to the backup folder.")
+
+
+def clean_candidate_count():
+    ensure_dirs()
+    init_db()
+    connection = sqlite3.connect(DB_PATH)
+    try:
+        uploaded = {row[0]: row[1] for row in connection.execute("SELECT path, size FROM uploads")}
+        pending = {row[0] for row in connection.execute("SELECT path FROM retry_queue")}
+    finally:
+        connection.close()
+    return sum(
+        1 for item in DROP_DIR.iterdir()
+        if item.is_file()
+        and item.suffix.lower() in MEDIA_SUFFIXES
+        and uploaded.get(str(item)) == item.stat().st_size
+        and str(item) not in pending
+    )
 
 
 def acquire_lock():
@@ -604,6 +868,10 @@ def worker(action):
         "import_wireless": import_wireless,
         "import_manual": import_manual,
         "clean": clean_uploaded,
+        "restore": restore_uploaded,
+        "update": self_update,
+        "web_start": start_web_drop,
+        "web_stop": stop_web_drop,
         "image_capture": open_image_capture,
     }
     try:
@@ -634,23 +902,30 @@ class App:
 
         buttons = tk.Frame(self.root)
         buttons.pack(pady=4)
-        for label, action in [
-            ("Add photos", "choose_import"),
-            ("Clean up uploaded files", "clean"),
-            ("Check status", "status"),
-            ("Open backup folder", "folder"),
-            ("Stop backups", "stop"),
-            ("Start backups", "start"),
+        for label, command in [
+            ("Add photos", self.choose_import),
+            ("Clean up uploaded files", self.on_clean),
+            ("Restore deleted files", lambda: self.start("restore")),
+            ("Check status", lambda: self.start("status")),
+            ("Open backup folder", open_folder),
+            ("Stop backups", lambda: self.start("stop")),
+            ("Start backups", lambda: self.start("start")),
+            ("Phone drop page on", lambda: self.start("web_start")),
+            ("Phone drop page off", lambda: self.start("web_stop")),
+            ("Check for updates", lambda: self.start("update")),
         ]:
-            if action == "folder":
-                tk.Button(buttons, text=label, command=open_folder).pack(side="left", padx=4, pady=3)
-            elif action == "choose_import":
-                tk.Button(buttons, text=label, command=self.choose_import).pack(side="left", padx=4, pady=3)
-            else:
-                tk.Button(buttons, text=label, command=lambda a=action: self.start(a)).pack(side="left", padx=4, pady=3)
+            tk.Button(buttons, text=label, command=command).pack(side="left", padx=4, pady=3)
 
         if IS_MAC:
             tk.Button(buttons, text="Open Image Capture", command=lambda: self.start("image_capture")).pack(side="left", padx=4, pady=3)
+
+        progress_frame = tk.Frame(self.root)
+        progress_frame.pack(fill="x", padx=18, pady=(8, 2))
+        tk.Label(progress_frame, text="Backup progress", font=("Helvetica", 10, "bold")).pack(anchor="w")
+        self.progress = ttk.Progressbar(progress_frame, mode="determinate")
+        self.progress.pack(fill="x", pady=3)
+        self.progress_label = tk.Label(progress_frame, text="Idle", anchor="w")
+        self.progress_label.pack(fill="x")
 
         tk.Label(self.root, text="Status", font=("Helvetica", 10, "bold")).pack(anchor="w", padx=18, pady=(8, 2))
         self.status = tk.Text(self.root, height=14, wrap="word")
@@ -670,24 +945,50 @@ class App:
         threading.Thread(target=worker, args=(action,), daemon=True).start()
         self.poll()
 
+    def on_clean(self):
+        count = clean_candidate_count()
+        if count == 0:
+            emit("No verified files are ready for cleanup.")
+            return
+        if messagebox.askyesno(
+            "Clean up uploaded files",
+            f"Move {count} verified files to 'Deleted after upload'?\n"
+            "They can be restored for 7 days.",
+            parent=self.root,
+        ):
+            self.start("clean")
+
     def choose_import(self):
-        choice = {}
+        global IMPORT_SCOPE
         dialog = tk.Toplevel(self.root)
         dialog.title("Add photos")
-        dialog.geometry("440x220")
-        tk.Label(dialog, text="How do you want to add photos?", font=("Helvetica", 11, "bold")).pack(pady=10)
-        var = tk.StringVar(value="wired")
+        dialog.geometry("480x340")
+        tk.Label(dialog, text="How do you want to add photos?", font=("Helvetica", 11, "bold")).pack(pady=(10, 4))
+        method = tk.StringVar(value="wired")
         for text, value in [
             ("Android phone, USB cable (wired ADB)", "wired"),
             ("Android phone, Wi-Fi (wireless ADB)", "wireless"),
             ("Manually paste photos into the folder", "manual"),
         ]:
-            tk.Radiobutton(dialog, text=text, variable=var, value=value, anchor="w", justify="left").pack(fill="x", padx=24, pady=3)
+            tk.Radiobutton(dialog, text=text, variable=method, value=value, anchor="w", justify="left").pack(fill="x", padx=24, pady=2)
+
+        tk.Label(dialog, text="Which phone folders should be scanned?", font=("Helvetica", 11, "bold")).pack(pady=(12, 4))
+        scope = tk.StringVar(value=IMPORT_SCOPE)
+        for text, value in [
+            ("Camera folders only, skip screenshots and messaging images", "camera"),
+            ("All photo folders except screenshots and messaging images", "all_except"),
+            ("Everything with photo or video extensions", "everything"),
+        ]:
+            tk.Radiobutton(dialog, text=text, variable=scope, value=value, anchor="w", justify="left").pack(fill="x", padx=24, pady=2)
 
         def confirm():
-            choice["value"] = var.get()
+            IMPORT_SCOPE = scope.get()
+            selected = method.get()
             dialog.destroy()
-            self.start("import_" + choice["value"])
+            if selected == "manual":
+                import_manual()
+            else:
+                self.start("import_" + selected)
 
         tk.Button(dialog, text="Continue", command=confirm).pack(pady=12)
         dialog.transient(self.root)
@@ -705,11 +1006,28 @@ class App:
         else:
             self.signin_button.configure(state="normal")
 
+    def refresh_progress(self):
+        try:
+            done, total, current = progress_info()
+            self.progress.configure(maximum=max(total, 1), value=done)
+            if current:
+                self.progress_label.configure(text=f"Last activity: {current}")
+            elif total:
+                self.progress_label.configure(text=f"{done} of {total} files uploaded")
+            else:
+                self.progress_label.configure(text="Idle — no files in the backup folder")
+            self.root.after(2000, self.refresh_progress)
+        except tk.TclError:
+            return
+
     def close(self):
         stop_event.set()
+        if _web_server is not None:
+            stop_web_drop()
         self.root.destroy()
 
     def run(self):
+        self.root.after(1000, self.refresh_progress)
         self.root.mainloop()
 
 
