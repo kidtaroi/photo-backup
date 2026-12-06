@@ -22,13 +22,14 @@ You now have a folder called `photo-backup-main`. Keep it. The app files must st
 1. Open the `photo-backup-main` folder.
 2. Hold **Control**, click **PhotoBackup.command**, then choose **Open**.
    - If macOS says the app cannot be verified, open **System Settings > Privacy & Security** and click **Open Anyway**.
-3. A window called **Photo Backup** opens.
-4. Click **Sign in with Google**.
-5. A private browser window opens. Sign in with your own throwaway Google account, then click **I agree**.
+3. If the Mac has an old Python, the launcher installs its own private Python first. This is normal and needs no action from you. It does not change the Mac's system Python.
+4. A window called **Photo Backup** opens.
+5. Click **Sign in with Google**.
+6. A private browser window opens. Sign in with your own throwaway Google account, then click **I agree**.
    - The sign-in page may keep spinning. That is normal.
    - Go back to the Photo Backup window and wait for the message **Done**.
-6. A folder called `google-photos` appears on your Desktop.
-7. Drag photos or videos into that folder. They upload automatically in the background.
+7. A folder called `google-photos` appears on your Desktop.
+8. Drag photos or videos into that folder. They upload automatically in the background.
 
 ## Use it on Windows
 
