@@ -16,14 +16,15 @@ The first run downloads only the uploader binary. When Android import is used, t
 
 ## Workflow
 
-1. Click **Sign in with Google**. A private browser window opens. Sign in with your own throwaway Google account and click **I agree**. The page may keep spinning; that is normal.
-2. Click **Add photos**. Choose the import method and which phone folders to scan:
+1. Click **Sign in with Google**. Your normal browser opens. Sign in with your own throwaway Google account and click **I agree**. The page may keep spinning; that is normal. The app asks you to paste the `oauth_token` cookie, then saves it locally.
+2. The bar at the top turns green and shows **✓ Signed in as ...**. You do not need to sign in again. On later launches the app finds the saved account, starts the background watcher, and shows the same green bar.
+3. Click **Add photos**. Choose the import method and which phone folders to scan:
    - **Android, USB cable** — wired ADB.
    - **Android, Wi-Fi** — wireless ADB. Enable Wireless debugging in Developer options, then enter the phone IP, pairing port, pairing code, and connection port when asked.
    - **Manually paste** — opens the folder. AirDrop from iPhone or copy from another computer.
    - Scan scope: camera folders only, all photo folders except screenshots and messaging images, or everything with photo and video extensions. The app shows a preview count before copying.
-3. Photos in the folder upload automatically in the background. Auto-start is enabled at login. The window shows upload progress and the last activity.
-4. Click **Clean up uploaded files** to preview and move verified local copies into `Deleted after upload`. Click **Restore deleted files** to move them back. Files older than 7 days are permanently removed. Nothing is deleted from the phone.
+4. Photos in the folder upload automatically in the background. Auto-start is enabled at login. The window shows upload progress and the last activity.
+5. Click **Clean up uploaded files** to preview and move verified local copies into `Deleted after upload`. Click **Restore deleted files** to move them back. Files older than 7 days are permanently removed. Nothing is deleted from the phone.
 
 On macOS, the Desktop item `google-photos` is a shortcut to `~/google-photos`. macOS privacy rules block background access to the real Desktop folder, so the app reads the home-directory folder through the shortcut. On Windows and Linux, the folder is real.
 
@@ -36,7 +37,7 @@ Use this page only on a trusted home network. It has no login and is not encrypt
 ## Buttons
 
 - **Sign in with Google** — one-time sign-in and starts background backups.
-- **Check account** — shows the active account so you can skip signing in again.
+- **Check account** — shows the active account in the green bar so you can skip signing in again.
 - **iPhone instructions** — explains sign-in and photo transfer for iPhone.
 - **Add photos** — choose wired ADB, wireless ADB, manual copy, and scan scope.
 - **Clean up uploaded files** — preview, then move verified local files to trash.

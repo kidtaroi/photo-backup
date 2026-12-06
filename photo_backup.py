@@ -388,6 +388,8 @@ def finish_sign_in(token):
 
     init_db()
     start_background()
+    show_account_state(account_status())
+    show_backup_state(True)
     info(f"Signed in as {account_status() or 'unknown account'}")
     emit("Done. Drop photos into 'google-photos' on your Desktop.")
     emit(f"The real folder is {DROP_DIR}")
@@ -466,6 +468,7 @@ def stop_background():
     elif IS_WINDOWS:
         result = run(["schtasks", "/end", "/tn", TASK_NAME])
         debug(f"schtasks end returned {result.returncode}")
+    show_backup_state(False)
     emit("Background backups stopped.")
 
 
@@ -1190,6 +1193,7 @@ def clean_uploaded():
 
 def check_account():
     email = account_status()
+    show_account_state(email)
     if email:
         info(f"Account check: signed in as {email}")
         emit(f"Already signed in as {email}. You do not need to sign in again.")
@@ -1198,22 +1202,42 @@ def check_account():
     emit("No active Google account found. Click Sign in with Google once.")
 
 
+_banner_state = {"email": None, "backups": None}
+_banner_lock = threading.Lock()
+
+
+def show_account_state(email):
+    with _banner_lock:
+        _banner_state["email"] = email
+
+
+def show_backup_state(running):
+    with _banner_lock:
+        _banner_state["backups"] = running
+
+
+def start_backups():
+    bootstrap()
+    init_db()
+    start_background()
+    show_backup_state(True)
+    emit("Background backups started.")
+
+
 def startup():
     info(
         f"App started. Python {sys.version.split()[0]}, app {Path(__file__).resolve()}, "
         f"data {DATA_DIR}, drop {DROP_DIR}"
     )
     email = account_status()
+    show_account_state(email)
     if not email:
         info("No saved account at startup")
         emit("No active Google account found. Click Sign in with Google once.")
         return
-    bootstrap()
-    init_db()
-    start_background()
+    start_backups()
     info(f"Startup finished for {email}")
     emit(f"Already signed in as {email}.")
-    emit("Background backups started.")
 
 
 def open_log():
@@ -1289,7 +1313,7 @@ def worker(action):
         "iphone": iphone_instructions,
         "status": lambda: emit(status_text()),
         "stop": stop_background,
-        "start": lambda: (bootstrap(), init_db(), start_background(), emit("Background backups started.")),
+        "start": start_backups,
         "log": open_log,
         "doctor": run_doctor,
         "import_wired": import_wired,
@@ -1309,13 +1333,38 @@ def worker(action):
         error(f"{action} failed: {exc}")
 
 
+ACCOUNT_COLORS = {
+    "signed_in": ("#e6f4ea", "#137333"),
+    "signed_out": ("#fef7e0", "#8a5300"),
+    "checking": ("#f1f3f4", "#3c4043"),
+}
+
+
 class App:
     def __init__(self):
         global UI
         UI = self
         self.root = tk.Tk()
         self.root.title("Photo Backup")
-        self.root.geometry("760x560")
+        self.root.geometry("760x660")
+        self.account_email = None
+        self.backups_running = None
+
+        self.banner = tk.Frame(self.root, bg=ACCOUNT_COLORS["checking"][0])
+        self.banner.pack(fill="x", padx=14, pady=(10, 2))
+        self.banner_title = tk.Label(
+            self.banner, text="Checking Google account…",
+            bg=ACCOUNT_COLORS["checking"][0], fg=ACCOUNT_COLORS["checking"][1],
+            anchor="w", justify="left", padx=10, pady=4,
+            font=("Helvetica", 11, "bold"),
+        )
+        self.banner_title.pack(fill="x")
+        self.banner_detail = tk.Label(
+            self.banner, text="",
+            bg=ACCOUNT_COLORS["checking"][0], fg=ACCOUNT_COLORS["checking"][1],
+            anchor="w", justify="left", padx=10, pady=3, wraplength=700,
+        )
+        self.banner_detail.pack(fill="x")
 
         intro = (
             "Back up photos from your phone or computer to Google Photos.\n\n"
@@ -1324,7 +1373,7 @@ class App:
             "Sign-in opens your normal browser and saves only the sign-in token, with\n"
             "restricted permissions, in this computer's app data folder."
         )
-        tk.Label(self.root, text=intro, justify="left", wraplength=720).pack(padx=18, pady=8)
+        tk.Label(self.root, text=intro, justify="left", wraplength=720).pack(padx=18, pady=6)
 
         self.signin_button = tk.Button(self.root, text="Sign in with Google", command=lambda: self.start("signin"))
         self.signin_button.pack(pady=3)
@@ -1378,6 +1427,39 @@ class App:
         self.status.insert("end", text + "\n")
         self.status.see("end")
         self.status.configure(state="disabled")
+
+    def sync_banner(self):
+        with _banner_lock:
+            email = _banner_state["email"]
+            backups = _banner_state["backups"]
+        if email == self.account_email and backups == self.backups_running:
+            return
+        self.account_email = email
+        self.backups_running = backups
+        self.refresh_banner()
+
+    def refresh_banner(self):
+        if self.account_email is None:
+            background, foreground = ACCOUNT_COLORS["checking"]
+            title = "Checking Google account…"
+            detail = ""
+        elif self.account_email:
+            background, foreground = ACCOUNT_COLORS["signed_in"]
+            title = f"✓ Signed in as {self.account_email}"
+            if self.backups_running is True:
+                detail = "You do not need to sign in again. Background backups are running."
+            elif self.backups_running is False:
+                detail = "You do not need to sign in again. Background backups are stopped."
+            else:
+                detail = "You do not need to sign in again."
+        else:
+            background, foreground = ACCOUNT_COLORS["signed_out"]
+            title = "Not signed in"
+            detail = "Click Sign in with Google once. After that, the app remembers the account."
+        for widget in (self.banner, self.banner_title, self.banner_detail):
+            widget.configure(bg=background)
+        self.banner_title.configure(text=title, fg=foreground)
+        self.banner_detail.configure(text=detail, fg=foreground)
 
     def start(self, action):
         self.signin_button.configure(state="disabled")
@@ -1440,6 +1522,7 @@ class App:
             except queue.Empty:
                 break
             self.log(text)
+        self.sync_banner()
         if any(t.is_alive() for t in threading.enumerate() if t.name != "MainThread"):
             self.root.after(250, self.poll)
         else:
@@ -1447,6 +1530,7 @@ class App:
 
     def refresh_progress(self):
         try:
+            self.sync_banner()
             done, total, current = progress_info()
             self.progress.configure(maximum=max(total, 1), value=done)
             if current:
