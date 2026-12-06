@@ -1,0 +1,11 @@
+# Politicians whose disclosures the Claude executor pulls every Monday (Robinhood connector,
+# data from TipRanks). Frequent traders with 2026 disclosures; each lookup costs ~8k Claude
+# tokens, so keep this list short. Edit freely.
+politicians:
+  - Nancy Pelosi
+  - Josh Gottheimer
+  - Ro Khanna
+  - Michael McCaul
+  - Gilbert Ray Cisneros
+  - Markwayne Mullin
+  - Dave McCormick
