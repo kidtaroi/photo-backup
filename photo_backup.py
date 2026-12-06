@@ -208,14 +208,34 @@ def pip_install(package):
     return result
 
 
+def playwright_requirement():
+    version = sys.version_info
+    if version >= (3, 10):
+        return "playwright"
+    if version >= (3, 9):
+        return "playwright<1.61"
+    if version >= (3, 8):
+        return "playwright<1.49"
+    if version >= (3, 7):
+        return "playwright<1.36"
+    raise RuntimeError(
+        f"Python {version.major}.{version.minor} is too old for Photo Backup. "
+        "Install Python 3.7 or newer from python.org."
+    )
+
+
 def ensure_browser():
     try:
         importlib.import_module("playwright")
     except ImportError:
-        emit("Installing the private browser component (first time only)...")
-        result = pip_install("playwright")
+        requirement = playwright_requirement()
+        emit(f"Installing the private browser component: {requirement} ...")
+        result = pip_install(requirement)
         if result.returncode != 0:
-            raise RuntimeError(f"Could not install Playwright: {result.stderr[-300:]}")
+            raise RuntimeError(
+                f"Could not install {requirement} on Python "
+                f"{sys.version_info.major}.{sys.version_info.minor}: {result.stderr[-300:]}"
+            )
     if not BROWSER_MARKER.exists():
         emit("Downloading Chromium for the private sign-in window...")
         result = run([sys.executable, "-m", "playwright", "install", "chromium"])
