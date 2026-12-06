@@ -66,7 +66,7 @@ Then choose which folders to scan:
 - All photo folders except screenshots and messaging images.
 - Everything with photo or video extensions.
 
-The app shows a count before it copies anything.
+The app shows a count before it copies anything. It remembers which files it copied from this phone, so connecting the phone again copies only new photos. Select **Copy photos I imported before** only if you deleted those photos from Google Photos and want them uploaded again.
 
 ## Add photos from an iPhone
 

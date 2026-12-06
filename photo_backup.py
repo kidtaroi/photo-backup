@@ -20,6 +20,7 @@ import json
 import os
 import queue
 import re
+import shlex
 import shutil
 import socket
 import sqlite3
@@ -112,6 +113,7 @@ stop_event = threading.Event()
 UI = None
 _lock_handle = None
 IMPORT_SCOPE = "camera"
+FORCE_REIMPORT = False
 _web_server = None
 ADB_EXE = None
 ADB_DIR = DATA_DIR / "platform-tools"
@@ -293,6 +295,11 @@ def init_db():
         connection.execute(
             "CREATE TABLE IF NOT EXISTS retry_queue ("
             "path TEXT PRIMARY KEY, attempts INTEGER, last_attempt TEXT)"
+        )
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS imports ("
+            "device TEXT, remote TEXT, imported_at TEXT, "
+            "PRIMARY KEY (device, remote))"
         )
         connection.commit()
     finally:
@@ -620,6 +627,94 @@ def adb_devices():
     return devices
 
 
+def device_identity(serial):
+    result = run([ADB_EXE, "-s", serial, "shell", "settings", "get", "secure", "android_id"])
+    value = result.stdout.strip()
+    if result.returncode == 0 and value and value.lower() not in ("null", "unknown"):
+        return value
+    model = run([ADB_EXE, "-s", serial, "shell", "getprop", "ro.product.model"]).stdout.strip()
+    return f"{model or 'device'}-{serial}"
+
+
+def imported_remotes(device):
+    init_db()
+    connection = sqlite3.connect(DB_PATH)
+    try:
+        rows = connection.execute(
+            "SELECT remote FROM imports WHERE device = ?", (device,)
+        ).fetchall()
+    finally:
+        connection.close()
+    return {row[0] for row in rows}
+
+
+def remember_imports(device, remotes):
+    if not remotes:
+        return
+    init_db()
+    stamp = datetime.now().isoformat(timespec="seconds")
+    connection = sqlite3.connect(DB_PATH)
+    try:
+        connection.executemany(
+            "INSERT OR REPLACE INTO imports(device, remote, imported_at) VALUES (?,?,?)",
+            [(device, remote, stamp) for remote in remotes],
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def reset_upload_record(path):
+    connection = sqlite3.connect(DB_PATH)
+    try:
+        connection.execute("DELETE FROM uploads WHERE path = ?", (str(path),))
+        connection.execute("DELETE FROM retry_queue WHERE path = ?", (str(path),))
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def phone_media(serial, remote):
+    script = (
+        f"find {shlex.quote(remote)} -type f 2>/dev/null | "
+        "while IFS= read -r f; do "
+        "stat -c '%s|%n' \"$f\" 2>/dev/null || printf '?|%s\\n' \"$f\"; "
+        "done"
+    )
+    result = run([ADB_EXE, "-s", serial, "shell", script])
+    items = []
+    if result.returncode == 0 and "|" in result.stdout:
+        for line in result.stdout.splitlines():
+            size_text, _, path = line.partition("|")
+            path = path.strip()
+            if path:
+                items.append((path, int(size_text) if size_text.strip().isdigit() else None))
+    if items:
+        debug(f"Sized listing for {remote}: {len(items)} files.")
+        return items
+
+    listing = run([ADB_EXE, "-s", serial, "shell", "find", remote, "-type", "f"])
+    if listing.returncode != 0:
+        warning(f"Cannot read {remote} on the phone: {listing.stderr.strip()[:160]}")
+        return []
+    for item in listing.stdout.splitlines():
+        item = item.strip()
+        if item:
+            items.append((item, None))
+    debug(f"Listing without sizes for {remote}: {len(items)} files.")
+    return items
+
+
+def backed_up_names():
+    init_db()
+    connection = sqlite3.connect(DB_PATH)
+    try:
+        rows = connection.execute("SELECT name, size FROM uploads").fetchall()
+    finally:
+        connection.close()
+    return {(row[0], row[1]) for row in rows}
+
+
 def scan_phone(serial):
     ensure_dirs()
     if IMPORT_SCOPE == "camera":
@@ -632,28 +727,46 @@ def scan_phone(serial):
 
     found = []
     for remote in remotes:
-        listing = run([ADB_EXE, "-s", serial, "shell", "find", remote, "-type", "f"])
-        if listing.returncode != 0:
-            warning(f"Cannot read {remote} on the phone: {listing.stderr.strip()[:160]}")
-            continue
+        items = phone_media(serial, remote)
         count = 0
-        for item in listing.stdout.splitlines():
-            item = item.strip()
+        for item, size in items:
             if not item or Path(item).suffix.lower() not in MEDIA_SUFFIXES:
                 continue
             if IMPORT_SCOPE == "all_except" and any(part in item.lower() for part in EXCLUDED_FOLDER_PARTS):
                 continue
-            found.append(item)
+            found.append((item, size))
             count += 1
         info(f"Found {count} media files in {remote}")
 
-    found = sorted(set(found))
+    unique = {}
+    for item, size in found:
+        if item not in unique or (unique[item] is None and size is not None):
+            unique[item] = size
+    found = [(item, unique[item]) for item in sorted(unique)]
+
+    device = device_identity(serial)
+    already = set() if FORCE_REIMPORT else imported_remotes(device)
+    uploaded = set() if FORCE_REIMPORT else backed_up_names()
+    if FORCE_REIMPORT:
+        info(f"Device {device}: re-import requested, ignoring earlier import history.")
+    else:
+        info(f"Device {device}: {len(already)} files imported before, {len(uploaded)} uploads recorded.")
     taken = {item.name for item in DROP_DIR.iterdir() if item.is_file()}
     pairs = []
-    for remote in found:
+    remembered = []
+    for remote, size in found:
         name = Path(remote).name
-        if name in taken:
+        local = DROP_DIR / name
+        if remote in already:
             continue
+        if size is not None and (name, size) in uploaded:
+            remembered.append(remote)
+            continue
+        if name in taken:
+            same = size is None or (local.exists() and local.stat().st_size == size)
+            if same:
+                remembered.append(remote)
+                continue
         local_name = name
         counter = 1
         while local_name in taken:
@@ -661,19 +774,30 @@ def scan_phone(serial):
             counter += 1
         taken.add(local_name)
         pairs.append((remote, local_name))
+    remember_imports(device, remembered)
 
     if not pairs:
-        info(f"No new photos on the phone. {len(found)} media files found, all already in the folder.")
-        emit("No new photos found on the phone.")
+        info(
+            f"No new photos on the phone. {len(found)} media files found, "
+            f"{len(already)} imported before, the rest are already backed up."
+        )
+        emit("No new photos found on the phone. Everything there was backed up before.")
         return
 
     folders = sorted({str(Path(remote).parent) for remote, _ in pairs})
-    info(f"{len(pairs)} new files to copy from {len(folders)} folders. {len(found) - len(pairs)} already present.")
-    emit(f"Found {len(pairs)} new photos in {len(folders)} folders.")
+    folder_word = "folder" if len(folders) == 1 else "folders"
+    file_word = "file" if len(pairs) == 1 else "files"
+    photo_word = "photo" if len(pairs) == 1 else "photos"
+    info(
+        f"{len(pairs)} new {file_word} to copy from {len(folders)} {folder_word}. "
+        f"{len(found) - len(pairs)} already imported or present."
+    )
+    emit(f"Found {len(pairs)} new {photo_word} in {len(folders)} {folder_word}.")
     for folder in folders:
         emit(f"  {folder}")
     emit("Copying now...")
 
+    copied = 0
     for index, (remote, local_name) in enumerate(pairs, 1):
         destination = DROP_DIR / local_name
         result = run([ADB_EXE, "-s", serial, "pull", remote, str(destination)])
@@ -681,10 +805,13 @@ def scan_phone(serial):
             warning(f"Failed to copy {local_name}: {result.stderr.strip()[:160]}")
             emit(f"Failed to copy {local_name}.")
         else:
+            copied += 1
+            remember_imports(device, [remote])
+            reset_upload_record(destination)
             debug(f"Copied {remote} to {destination}")
         if index % 100 == 0:
             emit(f"Copied {index} of {len(pairs)}.")
-    info(f"Import finished. Copied {len(pairs)} files from {serial}.")
+    info(f"Import finished. Copied {copied} of {len(pairs)} files from {serial}.")
     emit("Import finished. The background watcher uploads them automatically.")
 
 
@@ -1480,10 +1607,10 @@ class App:
             self.start("clean")
 
     def choose_import(self):
-        global IMPORT_SCOPE
+        global IMPORT_SCOPE, FORCE_REIMPORT
         dialog = tk.Toplevel(self.root)
         dialog.title("Add photos")
-        dialog.geometry("480x340")
+        dialog.geometry("520x430")
         tk.Label(dialog, text="How do you want to add photos?", font=("Helvetica", 11, "bold")).pack(pady=(10, 4))
         method = tk.StringVar(value="wired")
         for text, value in [
@@ -1502,8 +1629,20 @@ class App:
         ]:
             tk.Radiobutton(dialog, text=text, variable=scope, value=value, anchor="w", justify="left").pack(fill="x", padx=24, pady=2)
 
+        reimport = tk.BooleanVar(value=False)
+        tk.Checkbutton(
+            dialog,
+            text="Copy photos I imported before (use this after deleting photos from Google Photos)",
+            variable=reimport, anchor="w", justify="left", wraplength=440,
+        ).pack(fill="x", padx=20, pady=(12, 0))
+        tk.Label(
+            dialog, text="The app remembers files already copied from this phone and skips them.",
+            anchor="w", justify="left", wraplength=440, fg="#3c4043",
+        ).pack(fill="x", padx=24, pady=(2, 0))
+
         def confirm():
             IMPORT_SCOPE = scope.get()
+            FORCE_REIMPORT = reimport.get()
             selected = method.get()
             dialog.destroy()
             if selected == "manual":

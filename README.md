@@ -23,6 +23,7 @@ The first run downloads only the uploader binary. When Android import is used, t
    - **Android, Wi-Fi** — wireless ADB. Enable Wireless debugging in Developer options, then enter the phone IP, pairing port, pairing code, and connection port when asked.
    - **Manually paste** — opens the folder. AirDrop from iPhone or copy from another computer.
    - Scan scope: camera folders only, all photo folders except screenshots and messaging images, or everything with photo and video extensions. The app shows a preview count before copying.
+   - The app remembers which files it copied from each phone. Connecting the same phone again copies only new photos, even after cleanup. To copy earlier files again, select **Copy photos I imported before** in the Add photos dialog.
 4. Photos in the folder upload automatically in the background. Auto-start is enabled at login. The window shows upload progress and the last activity.
 5. Click **Clean up uploaded files** to preview and move verified local copies into `Deleted after upload`. Click **Restore deleted files** to move them back. Files older than 7 days are permanently removed. Nothing is deleted from the phone.
 
