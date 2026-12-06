@@ -12,7 +12,7 @@ One script that handles the whole backup workflow. Anyone who has this script ha
 
 **Linux:** run `python3 photo_backup.py`. Most Linux distributions include Python 3. If Tkinter is missing, install it with `sudo apt install python3-tk` or the equivalent for your distribution.
 
-The first run downloads only the uploader binary. Sign-in uses your normal browser, then asks you to paste the `oauth_token` cookie into a hidden input box. Google blocks automated sign-in windows, so this manual step is the reliable path. The uploader checksum is verified before use.
+The first run downloads only the uploader binary. When Android import is used, the app installs Android Platform Tools automatically and verifies the download. Sign-in uses your normal browser, then asks you to paste the `oauth_token` cookie into a hidden input box. Google blocks automated sign-in windows, so this manual step is the reliable path. The uploader checksum is verified before use. The app checks for an existing account at startup, so you only sign in once.
 
 ## Workflow
 
@@ -36,6 +36,8 @@ Use this page only on a trusted home network. It has no login and is not encrypt
 ## Buttons
 
 - **Sign in with Google** — one-time sign-in and starts background backups.
+- **Check account** — shows the active account so you can skip signing in again.
+- **iPhone instructions** — explains sign-in and photo transfer for iPhone.
 - **Add photos** — choose wired ADB, wireless ADB, manual copy, and scan scope.
 - **Clean up uploaded files** — preview, then move verified local files to trash.
 - **Restore deleted files** — move files back from `Deleted after upload`.
@@ -48,16 +50,11 @@ Use this page only on a trusted home network. It has no login and is not encrypt
 
 ## Android setup
 
-Install Android Platform Tools so `adb` is available:
-
-- macOS: `brew install android-platform-tools`
-- Windows: install Platform Tools and add the folder to PATH
-
-On the phone, enable Developer options and USB debugging. For wireless use, enable Wireless debugging and keep the phone on the same Wi-Fi network as the computer.
+The app installs Android Platform Tools automatically on first Android import. You do not need to install `adb` yourself. On the phone, enable Developer options and USB debugging. For wireless use, enable Wireless debugging and keep the phone on the same Wi-Fi network as the computer.
 
 ## iPhone and Mac
 
-AirDrop photos to the `google-photos` folder, or use **Open Image Capture** and import directly from the connected iPhone. For original files from the Photos app, select photos and use **File > Export > Export Unmodified Originals**, then copy them into the folder.
+Sign in on a Mac or Windows computer, not on the iPhone, because iPhone browsers do not expose the `oauth_token` cookie. Click **iPhone instructions** in the app for the full steps. AirDrop photos to the `google-photos` folder, or use **Open Image Capture** and import directly from the connected iPhone. For original files from the Photos app, select photos and use **File > Export > Export Unmodified Originals**, then copy them into the folder.
 
 On Windows with an iPhone, connect by USB and use Photos > Import, then choose the `google-photos` folder. iCloud for Windows also works: download the originals and copy them into the folder.
 

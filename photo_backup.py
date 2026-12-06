@@ -27,6 +27,7 @@ import threading
 import time
 import urllib.request
 import webbrowser
+import zipfile
 from datetime import datetime, timedelta
 from email import policy
 from email.parser import BytesParser
@@ -101,6 +102,8 @@ UI = None
 _lock_handle = None
 IMPORT_SCOPE = "camera"
 _web_server = None
+ADB_EXE = None
+ADB_DIR = DATA_DIR / "platform-tools"
 
 
 def emit(text):
@@ -313,9 +316,33 @@ def launch_signin_context(playwright, profile):
     return playwright.chromium.launch_persistent_context(profile, **kwargs)
 
 
+def account_status():
+    config = config_path()
+    if not config.exists():
+        return ""
+    text = config.read_text(encoding="utf-8", errors="replace")
+    selected = re.search(r"selected:\s*(\S+)", text)
+    if selected:
+        return selected.group(1).strip()
+    email = re.search(r"Email=([^&\s]+)", text)
+    if email:
+        return email.group(1).replace("%40", "@").strip()
+    return ""
+
+
+def iphone_instructions():
+    emit("iPhone sign-in: use a Mac or Windows computer, not the iPhone browser.")
+    emit("On the computer, click Sign in with Google, sign in, then copy the oauth_token cookie from DevTools.")
+    emit("For photos: on a Mac, AirDrop them into the google-photos folder or use Open Image Capture.")
+    emit("On Windows, connect the iPhone by USB and use Photos > Import, then choose the google-photos folder.")
+    emit("You can also use Phone drop page on and pick photos from the iPhone browser on the same Wi-Fi.")
+    emit("iPhone browsers do not expose the oauth_token cookie, so sign-in must happen on a computer.")
+
+
 def sign_in():
     webbrowser.open(SIGNIN_URL)
     emit("A normal browser window opened. Sign in with your throwaway Google account.")
+    emit("If you are using an iPhone, sign in on a computer instead; iPhone browsers do not expose this cookie.")
     emit("Click I agree. The page may keep spinning; that is normal.")
     emit("Then press F12 (Windows) or Command+Option+I (Mac).")
     emit("Open Application/Storage > Cookies > accounts.google.com.")
@@ -465,8 +492,68 @@ def ask_secret(prompt, title="Photo Backup"):
     return answer.get("value")
 
 
+def adb_executable():
+    if IS_WINDOWS:
+        return str(ADB_DIR / "adb.exe")
+    return str(ADB_DIR / "adb")
+
+
+def ensure_adb():
+    global ADB_EXE
+    if ADB_EXE and Path(ADB_EXE).exists():
+        return ADB_EXE
+
+    executable = adb_executable()
+    if Path(executable).exists():
+        ADB_EXE = executable
+        if not IS_WINDOWS:
+            os.chmod(executable, 0o700)
+        return ADB_EXE
+
+    emit("Installing Android Platform Tools for ADB...")
+    xml = urllib.request.urlopen(
+        "https://dl.google.com/android/repository/repository2-3.xml", timeout=30
+    ).read().decode("utf-8", "replace")
+    start = xml.find('<remotePackage path="platform-tools">')
+    end = xml.find("</remotePackage>", start)
+    if start < 0 or end < 0:
+        raise RuntimeError("Could not find Platform Tools in Google's repository.")
+
+    host = "macosx" if IS_MAC else "windows" if IS_WINDOWS else "linux"
+    for block in re.findall(r"<archive>(.*?)</archive>", xml[start:end], re.S):
+        if f"<host-os>{host}</host-os>" not in block:
+            continue
+        name = re.search(r"<url>(.*?)</url>", block, re.S)
+        checksum = re.search(r'<checksum type="sha1">(.*?)</checksum>', block, re.S)
+        if not name or not checksum:
+            continue
+
+        archive = DATA_DIR / "platform-tools.zip"
+        urllib.request.urlretrieve(
+            "https://dl.google.com/android/repository/" + name.group(1).strip(), archive
+        )
+        digest = hashlib.sha1()
+        with open(archive, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        if digest.hexdigest() != checksum.group(1).strip():
+            raise RuntimeError("Android Platform Tools failed checksum verification.")
+
+        with zipfile.ZipFile(archive) as bundle:
+            bundle.extractall(DATA_DIR)
+        archive.unlink()
+        ADB_EXE = executable
+        if not IS_WINDOWS:
+            os.chmod(executable, 0o700)
+        emit("ADB installed.")
+        return ADB_EXE
+
+    raise RuntimeError(f"No Android Platform Tools found for {host}.")
+
+
 def adb_devices():
-    result = run(["adb", "devices"])
+    ensure_adb()
+    result = run([ADB_EXE, "devices"])
     if result.returncode != 0:
         emit("ADB is not installed. On macOS run: brew install android-platform-tools")
         emit("On Windows, install Android Platform Tools and add it to PATH.")
@@ -490,7 +577,7 @@ def scan_phone(serial):
 
     found = []
     for remote in remotes:
-        listing = run(["adb", "-s", serial, "shell", "find", remote, "-type", "f"])
+        listing = run([ADB_EXE, "-s", serial, "shell", "find", remote, "-type", "f"])
         if listing.returncode != 0:
             continue
         for item in listing.stdout.splitlines():
@@ -528,7 +615,7 @@ def scan_phone(serial):
 
     for index, (remote, local_name) in enumerate(pairs, 1):
         destination = DROP_DIR / local_name
-        result = run(["adb", "-s", serial, "pull", remote, str(destination)])
+        result = run([ADB_EXE, "-s", serial, "pull", remote, str(destination)])
         if result.returncode != 0:
             emit(f"Failed to copy {local_name}.")
         if index % 100 == 0:
@@ -563,11 +650,12 @@ def import_wireless():
         return
 
     emit(f"Pairing with {ip.strip()}:{pair_port.strip()} ...")
-    pair = run(["adb", "pair", f"{ip.strip()}:{pair_port.strip()}"], stdin=code.strip() + "\n")
+    ensure_adb()
+    pair = run([ADB_EXE, "pair", f"{ip.strip()}:{pair_port.strip()}"], stdin=code.strip() + "\n")
     emit(pair.stdout.strip() or pair.stderr.strip() or "Pairing finished.")
 
     connect_port = ask_string("Enter the connection port shown on the phone (usually 5555).") or "5555"
-    connect = run(["adb", "connect", f"{ip.strip()}:{connect_port.strip()}"])
+    connect = run([ADB_EXE, "connect", f"{ip.strip()}:{connect_port.strip()}"])
     emit(connect.stdout.strip() or connect.stderr.strip() or "Connect finished.")
 
     devices = adb_devices()
@@ -958,9 +1046,19 @@ def clean_uploaded():
     emit(f"Purged {purged} files older than 7 days.")
 
 
+def check_account():
+    email = account_status()
+    if email:
+        emit(f"Already signed in as {email}. You do not need to sign in again.")
+        return
+    emit("No active Google account found. Click Sign in with Google once.")
+
+
 def worker(action):
     handlers = {
         "signin": sign_in,
+        "account": check_account,
+        "iphone": iphone_instructions,
         "status": lambda: emit(status_text()),
         "stop": stop_background,
         "start": lambda: (bootstrap(), init_db(), start_background(), emit("Background backups started.")),
@@ -1006,6 +1104,8 @@ class App:
             ("Add photos", self.choose_import),
             ("Clean up uploaded files", self.on_clean),
             ("Restore deleted files", lambda: self.start("restore")),
+            ("Check account", lambda: self.start("account")),
+            ("iPhone instructions", lambda: self.start("iphone")),
             ("Check status", lambda: self.start("status")),
             ("Open backup folder", open_folder),
             ("Stop backups", lambda: self.start("stop")),
@@ -1127,6 +1227,7 @@ class App:
         self.root.destroy()
 
     def run(self):
+        self.root.after(800, lambda: self.start("account"))
         self.root.after(1000, self.refresh_progress)
         self.root.mainloop()
 
