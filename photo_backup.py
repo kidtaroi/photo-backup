@@ -1646,6 +1646,7 @@ class App:
         self.root.geometry("780x700")
         self.account_email = None
         self.backups_running = None
+        self.demo = False
 
         self.banner = tk.Frame(self.root, bg=ACCOUNT_COLORS["checking"][0])
         self.banner.pack(fill="x", padx=14, pady=(10, 2))
@@ -1771,6 +1772,9 @@ class App:
         self.primary_button.configure(state="normal" if command else "disabled")
 
     def sync_banner(self):
+        if self.demo:
+            # Demo mode shows a made-up state; do not let real state overwrite it.
+            return
         with _banner_lock:
             email = _banner_state["email"]
             backups = _banner_state["backups"]
@@ -1908,10 +1912,31 @@ class App:
             stop_web_drop()
         self.root.destroy()
 
-    def run(self):
-        self.root.after(800, lambda: self.start("startup"))
+    def run(self, demo_state=None):
+        """Start the window. demo_state shows a made-up account state without
+        touching the real one, for reviewing the interface."""
+        if demo_state:
+            self.demo = True
+            if demo_state == "signed_in":
+                self.account_email = "backup-demo@gmail.com"
+                self.backups_running = True
+            else:
+                self.account_email = ""
+                self.backups_running = None
+            self.refresh_banner()
+            self.log(f"Demo mode: showing the '{demo_state}' state. Backups are not started.")
+            self.log("Close this window when you are done looking.")
+        else:
+            self.root.after(800, lambda: self.start("startup"))
         self.root.after(1000, self.refresh_progress)
         self.root.mainloop()
+
+
+def demo_state_from_args(argv):
+    """--demo signed_in / --demo signed_out, defaulting to signed_out."""
+    if "--demo" not in argv:
+        return None
+    return "signed_in" if "signed_in" in argv else "signed_out"
 
 
 if __name__ == "__main__":
@@ -1920,4 +1945,4 @@ if __name__ == "__main__":
     elif "--watch" in sys.argv:
         watch_loop()
     else:
-        App().run()
+        App().run(demo_state_from_args(sys.argv))
