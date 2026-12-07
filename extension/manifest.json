@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "Photo Backup token sender",
+  "version": "0.1.0",
+  "description": "Sends your Google sign-in token to the local Photo Backup app so you do not have to copy it by hand.",
+  "permissions": ["cookies"],
+  "host_permissions": [
+    "https://accounts.google.com/*",
+    "http://127.0.0.1/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Send Google token to Photo Backup"
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "photo-backup-token@local",
+      "strict_min_version": "115.0"
+    }
+  }
+}

@@ -21,6 +21,7 @@ import json
 import os
 import queue
 import re
+import secrets
 import shlex
 import shutil
 import socket
@@ -96,6 +97,12 @@ TASK_NAME = "PhotoBackup"
 UPDATE_URL = "https://raw.githubusercontent.com/kidtaroi/photo-backup/main/photo_backup.py"
 CHECKSUM_URL = "https://raw.githubusercontent.com/kidtaroi/photo-backup/main/checksums.txt"
 WEB_PORT = 8765
+# The optional browser extension posts the sign-in token here. Loopback only,
+# and the server exists only while a sign-in attempt is running.
+TOKEN_PORT = 8767
+EXTENSION_DETECT_WINDOW = 12
+TOKEN_RECEIVE_WINDOW = 180
+TOKEN_RESPONSE_GRACE = 1.5
 
 EXCLUDED_FOLDER_PARTS = (
     "screenshot", "whatsapp", "messenger", "messages", "signal",
@@ -373,12 +380,162 @@ def iphone_instructions():
     emit("iPhone browsers do not expose the oauth_token cookie, so sign-in must happen on a computer.")
 
 
+class _TokenReceiver:
+    """Loopback-only listener the browser extension posts the token to.
+
+    The extension first fetches a one-time nonce, then posts the token with it.
+    Requiring the nonce means a random web page cannot inject a token: it
+    cannot read the /nonce response cross-origin, so it cannot guess the value.
+    """
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.nonce = None
+        self.token = None
+        self.extension_seen = False
+        self.rejections = 0
+
+    def handler(self):
+        receiver = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                pass
+
+            def _send_json(self, body, status=200):
+                payload = json.dumps(body).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def do_GET(self):
+                if self.path.split("?")[0] != "/nonce":
+                    return self._send_json({"error": "not found"}, 404)
+                with receiver.lock:
+                    if not receiver.nonce:
+                        receiver.nonce = secrets.token_urlsafe(24)
+                    receiver.extension_seen = True
+                    nonce = receiver.nonce
+                debug("Browser extension contacted the token receiver.")
+                return self._send_json({"nonce": nonce})
+
+            def do_POST(self):
+                if self.path.split("?")[0] != "/token":
+                    return self._send_json({"error": "not found"}, 404)
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                    if length <= 0 or length > 16384:
+                        return self._send_json({"error": "bad length"}, 400)
+                    body = json.loads(self.rfile.read(length).decode("utf-8", "replace"))
+                except Exception:
+                    return self._send_json({"error": "bad json"}, 400)
+
+                token = str(body.get("token") or "").strip()
+                nonce = str(body.get("nonce") or "")
+                with receiver.lock:
+                    expected = receiver.nonce
+                if not expected or nonce != expected:
+                    with receiver.lock:
+                        receiver.rejections += 1
+                    info("Rejected a token post with a wrong or used nonce.")
+                    return self._send_json({"error": "bad nonce"}, 403)
+                if not _looks_like_token(token):
+                    with receiver.lock:
+                        receiver.rejections += 1
+                    info("Rejected a token post that did not look like a token.")
+                    return self._send_json({"error": "bad token"}, 400)
+
+                with receiver.lock:
+                    receiver.token = token
+                    receiver.nonce = None  # single use
+                info("Received the sign-in token from the browser extension.")
+                return self._send_json({"ok": True})
+
+        return Handler
+
+
+def _looks_like_token(value):
+    if not value or len(value) < 40 or len(value) > 4096:
+        return False
+    return all(33 <= ord(ch) <= 126 for ch in value)
+
+
+def receive_token_from_extension():
+    """Wait for the browser extension to post the token.
+
+    Returns the token, or None when the extension never appears (so sign-in can
+    fall back to the manual paste quickly instead of stalling)."""
+    receiver = _TokenReceiver()
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", TOKEN_PORT), receiver.handler())
+    except OSError as exc:
+        warning(f"Could not listen for the extension on port {TOKEN_PORT}: {exc}")
+        return None
+    server.daemon_threads = True
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    emit(f"Listening for the browser extension on http://127.0.0.1:{TOKEN_PORT} ...")
+
+    try:
+        # Give the extension a few seconds to say hello. If it never does, the
+        # user does not have it, so do not make them wait.
+        detect_deadline = time.time() + EXTENSION_DETECT_WINDOW
+        while time.time() < detect_deadline:
+            with receiver.lock:
+                if receiver.extension_seen or receiver.token:
+                    break
+            time.sleep(0.2)
+
+        with receiver.lock:
+            seen = receiver.extension_seen
+
+        if not seen:
+            debug("No browser extension contacted the receiver; using manual sign-in.")
+            return None
+
+        emit("Extension found. Click it in your browser and choose 'Send token'.")
+
+        found = None
+        deadline = time.time() + TOKEN_RECEIVE_WINDOW
+        while time.time() < deadline:
+            with receiver.lock:
+                if receiver.token:
+                    found = receiver.token
+                    break
+                if not receiver.nonce and not receiver.extension_seen:
+                    break
+            time.sleep(0.2)
+        if found:
+            # Keep the socket open briefly so the extension's HTTP response
+            # finishes cleanly; otherwise the popup can show a spurious error.
+            time.sleep(TOKEN_RESPONSE_GRACE)
+            return found
+        warning("The extension did not send a token in time.")
+        return None
+    finally:
+        try:
+            server.shutdown()
+            server.server_close()
+        except Exception:
+            pass
+
+
 def sign_in():
+    """Sign in, preferring the browser extension, then the manual paste."""
     webbrowser.open(SIGNIN_URL)
     emit("A normal browser window opened. Sign in with your throwaway Google account.")
     emit("If you are using an iPhone, sign in on a computer instead; iPhone browsers do not expose this cookie.")
     emit("Click I agree. The page may keep spinning; that is normal.")
-    emit("Then press F12 (Windows) or Command+Option+I (Mac).")
+
+    token = receive_token_from_extension()
+    if token:
+        finish_sign_in(token)
+        return
+
+    emit("The browser extension did not answer, so we will copy the token by hand.")
+    emit("Press F12 (Windows) or Command+Option+I (Mac).")
     emit("Open Application/Storage > Cookies > accounts.google.com.")
     emit("Copy the full value of the cookie named oauth_token.")
     token = ask_secret("Paste the oauth_token cookie value here. The input is hidden.")

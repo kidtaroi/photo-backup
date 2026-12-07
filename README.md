@@ -14,6 +14,8 @@ One script that handles the whole backup workflow. Anyone who has this script ha
 
 The first run downloads only the uploader binary. When Android import is used, the app installs Android Platform Tools automatically and verifies the download. Sign-in uses your normal browser, then asks you to paste the `oauth_token` cookie into a hidden input box. Google blocks automated sign-in windows, so this manual step is the reliable path. The uploader checksum is verified before use. The app checks for an existing account at startup and starts the background watcher, so you only need to sign in once.
 
+**Optional: skip the copy-and-paste.** The [`extension`](extension/README.md) folder holds a small browser extension that reads the cookie inside your browser and sends it to the app, so you never open DevTools. It is optional; the manual steps above always work. The token is the same either way — the extension just removes the copying.
+
 ## Workflow
 
 1. Click **Sign in with Google**. Your normal browser opens. Sign in with your own throwaway Google account and click **I agree**. The page may keep spinning; that is normal. The app asks you to paste the `oauth_token` cookie, then saves it locally.
