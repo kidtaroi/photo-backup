@@ -528,11 +528,20 @@ def ask_secret(prompt, title="Photo Backup"):
     def ask():
         dialog = tk.Toplevel(UI.root)
         dialog.title(title)
-        dialog.geometry("620x180")
-        tk.Label(dialog, text=prompt, wraplength=580, justify="left").pack(padx=14, pady=(14, 6))
+        dialog.geometry("660x200")
+        dialog.configure(bg=THEME_BG)
+        family = getattr(UI, "family", "Helvetica")
+        tk.Label(
+            dialog, text=prompt, wraplength=620, justify="left",
+            bg=THEME_BG, fg=THEME_TEXT, font=(family, 13),
+        ).pack(padx=16, pady=(16, 8))
         value = tk.StringVar()
-        entry = tk.Entry(dialog, textvariable=value, show="*", width=80)
-        entry.pack(padx=14, pady=4)
+        entry = tk.Entry(
+            dialog, textvariable=value, show="*", width=80, font=(family, 12),
+            bg=THEME_PANEL, fg=THEME_TEXT, insertbackground=THEME_TEXT,
+            relief="solid", bd=1, highlightthickness=0,
+        )
+        entry.pack(padx=16, pady=4)
         entry.focus_set()
 
         def confirm():
@@ -545,10 +554,15 @@ def ask_secret(prompt, title="Photo Backup"):
             done.set()
             dialog.destroy()
 
-        buttons = tk.Frame(dialog)
-        buttons.pack(pady=10)
-        tk.Button(buttons, text="OK", command=confirm).pack(side="left", padx=6)
-        tk.Button(buttons, text="Cancel", command=cancel).pack(side="left", padx=6)
+        buttons = tk.Frame(dialog, bg=THEME_BG)
+        buttons.pack(pady=12)
+        for label, command in (("OK", confirm), ("Cancel", cancel)):
+            tk.Button(
+                buttons, text=label, command=command, width=10, font=(family, 12),
+                bg=THEME_PANEL, fg=THEME_TEXT, activebackground=THEME_BG,
+                relief="solid", bd=1, highlightthickness=0,
+                highlightbackground=THEME_BORDER, cursor="hand2",
+            ).pack(side="left", padx=6)
         dialog.transient(UI.root)
         dialog.grab_set()
         dialog.protocol("WM_DELETE_WINDOW", cancel)
@@ -1636,6 +1650,33 @@ ACCOUNT_COLORS = {
     "checking": ("#f1f3f4", "#3c4043"),
 }
 
+# The window is themed explicitly in light colours. Tk does not follow the
+# macOS dark-mode setting, so inheriting system colours gives black text on a
+# black window; every widget therefore sets its own colours.
+THEME_BG = "#f7f4ee"
+THEME_PANEL = "#ffffff"
+THEME_TEXT = "#1f1f1f"
+THEME_MUTED = "#5f6368"
+THEME_ACCENT = "#1558d6"
+THEME_ACCENT_DARK = "#0d47a1"
+THEME_BORDER = "#ddd7cb"
+
+# Prefer an elegant serif when the system has one; fall back gracefully so the
+# app still looks right on Linux and Windows.
+UI_FONT_STACK = ("Baskerville", "Hoefler Text", "Georgia", "Palatino", "Times New Roman")
+
+
+def pick_ui_font_family(root):
+    try:
+        import tkinter.font as tkfont
+        available = set(tkfont.families(root))
+    except Exception:
+        return "Helvetica"
+    for family in UI_FONT_STACK:
+        if family in available:
+            return family
+    return "Helvetica"
+
 
 class App:
     def __init__(self):
@@ -1643,7 +1684,9 @@ class App:
         UI = self
         self.root = tk.Tk()
         self.root.title("Photo Backup")
-        self.root.geometry("780x700")
+        self.root.geometry("820x820")
+        self.root.configure(bg=THEME_BG)
+        self.family = pick_ui_font_family(self.root)
         self.account_email = None
         self.backups_running = None
         self.demo = False
@@ -1653,28 +1696,30 @@ class App:
         self.banner_title = tk.Label(
             self.banner, text="Checking Google account…",
             bg=ACCOUNT_COLORS["checking"][0], fg=ACCOUNT_COLORS["checking"][1],
-            anchor="w", justify="left", padx=10, pady=4,
-            font=("Helvetica", 11, "bold"),
+            anchor="w", justify="left", padx=12, pady=5,
+            font=(self.family, 14, "bold"),
         )
         self.banner_title.pack(fill="x")
         self.banner_detail = tk.Label(
             self.banner, text="",
             bg=ACCOUNT_COLORS["checking"][0], fg=ACCOUNT_COLORS["checking"][1],
-            anchor="w", justify="left", padx=10, pady=3, wraplength=700,
+            anchor="w", justify="left", padx=12, pady=4, wraplength=740,
+            font=(self.family, 12),
         )
         self.banner_detail.pack(fill="x")
 
         self.step_label = tk.Label(
-            self.root, text="", justify="left", anchor="w", wraplength=720,
-            font=("Helvetica", 12), fg="#3c4043",
+            self.root, text="", justify="left", anchor="w", wraplength=760,
+            bg=THEME_BG, fg=THEME_TEXT, font=(self.family, 14),
         )
-        self.step_label.pack(fill="x", padx=18, pady=(8, 2))
+        self.step_label.pack(fill="x", padx=18, pady=(12, 4))
 
         self.primary_button = tk.Button(
             self.root, text="Connect Google account", command=lambda: self.start("signin"),
-            font=("Helvetica", 13, "bold"), bg="#1558d6", fg="white",
-            activebackground="#0d47a1", activeforeground="white",
-            relief="flat", bd=0, padx=14, pady=9, cursor="hand2",
+            font=(self.family, 15, "bold"), bg=THEME_ACCENT, fg="#ffffff",
+            activebackground=THEME_ACCENT_DARK, activeforeground="#ffffff",
+            relief="flat", bd=0, padx=14, pady=10, cursor="hand2",
+            highlightthickness=0,
         )
         self.primary_button.pack(fill="x", padx=18, pady=6)
         # Other code disables this handle while a task runs.
@@ -1682,13 +1727,14 @@ class App:
 
         self.more_toggle = tk.Button(
             self.root, text="▸ More options", command=self.toggle_more,
-            relief="flat", bd=0, fg="#1558d6", activeforeground="#0d47a1",
-            anchor="w", cursor="hand2",
+            relief="flat", bd=0, bg=THEME_BG, fg=THEME_ACCENT,
+            activebackground=THEME_BG, activeforeground=THEME_ACCENT_DARK,
+            font=(self.family, 12), anchor="w", cursor="hand2", highlightthickness=0,
         )
         self.more_toggle.pack(anchor="w", padx=16)
 
-        self.more_frame = tk.Frame(self.root)
-        buttons = tk.Frame(self.more_frame)
+        self.more_frame = tk.Frame(self.root, bg=THEME_BG)
+        buttons = tk.Frame(self.more_frame, bg=THEME_BG)
         buttons.pack(fill="x", padx=14, pady=3)
         entries = [
             ("Add photos", self.choose_import),
@@ -1710,23 +1756,56 @@ class App:
         if IS_MAC:
             entries.append(("Open Image Capture", lambda: self.start("image_capture")))
         for index, (label, command) in enumerate(entries):
-            tk.Button(buttons, text=label, command=command, width=20).grid(
-                row=index // 3, column=index % 3, padx=3, pady=2, sticky="ew"
-            )
+            tk.Button(
+                buttons, text=label, command=command, width=22,
+                font=(self.family, 11), bg=THEME_PANEL, fg=THEME_TEXT,
+                activebackground=THEME_BG, activeforeground=THEME_TEXT,
+                relief="solid", bd=1, highlightthickness=0,
+                highlightbackground=THEME_BORDER, cursor="hand2",
+            ).grid(row=index // 3, column=index % 3, padx=3, pady=3, sticky="ew")
         for column in range(3):
             buttons.columnconfigure(column, weight=1)
 
-        self.progress_frame = tk.Frame(self.root)
-        self.progress_frame.pack(fill="x", padx=18, pady=(8, 2))
-        tk.Label(self.progress_frame, text="Backup progress", font=("Helvetica", 10, "bold")).pack(anchor="w")
-        self.progress = ttk.Progressbar(self.progress_frame, mode="determinate")
-        self.progress.pack(fill="x", pady=3)
-        self.progress_label = tk.Label(self.progress_frame, text="Idle", anchor="w")
+        self.progress_frame = tk.Frame(self.root, bg=THEME_BG)
+        self.progress_frame.pack(fill="x", padx=18, pady=(10, 2))
+        tk.Label(
+            self.progress_frame, text="Backup progress", bg=THEME_BG, fg=THEME_MUTED,
+            font=(self.family, 12, "bold"),
+        ).pack(anchor="w")
+        style = ttk.Style(self.root)
+        try:
+            # 'clam' honours our colours; the native macOS theme ignores them
+            # and follows dark mode, which is what made this look black.
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+        style.configure(
+            "PhotoBackup.Horizontal.TProgressbar",
+            background=THEME_ACCENT, troughcolor="#e9e4d9",
+            bordercolor=THEME_BORDER, lightcolor=THEME_ACCENT, darkcolor=THEME_ACCENT,
+        )
+        self.progress = ttk.Progressbar(
+            self.progress_frame, mode="determinate",
+            style="PhotoBackup.Horizontal.TProgressbar",
+        )
+        self.progress.pack(fill="x", pady=4)
+        self.progress_label = tk.Label(
+            self.progress_frame, text="Idle", anchor="w",
+            bg=THEME_BG, fg=THEME_TEXT, font=(self.family, 11),
+        )
         self.progress_label.pack(fill="x")
 
-        tk.Label(self.root, text="Activity log", font=("Helvetica", 10, "bold")).pack(anchor="w", padx=18, pady=(8, 2))
-        self.status = tk.Text(self.root, height=12, wrap="word")
-        self.status.pack(fill="both", expand=True, padx=18, pady=(0, 8))
+        tk.Label(
+            self.root, text="Activity log", bg=THEME_BG, fg=THEME_MUTED,
+            font=(self.family, 12, "bold"),
+        ).pack(anchor="w", padx=18, pady=(10, 2))
+        self.status = tk.Text(
+            self.root, height=10, wrap="word", font=(self.family, 11),
+            bg=THEME_PANEL, fg=THEME_TEXT, insertbackground=THEME_TEXT,
+            relief="solid", bd=1, highlightthickness=0,
+            highlightbackground=THEME_BORDER, padx=8, pady=6,
+        )
+        self.status.pack(fill="both", expand=True, padx=18, pady=(0, 10))
         self.status.configure(state="disabled")
         self.last_progress = None
         info(f"Log file: {LOG_PATH}. Set PHOTO_BACKUP_LOG=DEBUG for per-file details.")
@@ -1830,35 +1909,57 @@ class App:
         global IMPORT_SCOPE, FORCE_REIMPORT
         dialog = tk.Toplevel(self.root)
         dialog.title("Add photos")
-        dialog.geometry("520x430")
-        tk.Label(dialog, text="How do you want to add photos?", font=("Helvetica", 11, "bold")).pack(pady=(10, 4))
+        dialog.geometry("680x490")
+        dialog.configure(bg=THEME_BG)
+        family = self.family
+
+        def heading(text):
+            tk.Label(
+                dialog, text=text, font=(family, 14, "bold"),
+                bg=THEME_BG, fg=THEME_TEXT, anchor="w",
+            ).pack(fill="x", padx=24, pady=(16, 4))
+
+        def choice(text, variable, value):
+            tk.Radiobutton(
+                dialog, text=text, variable=variable, value=value, anchor="w",
+                justify="left", bg=THEME_BG, fg=THEME_TEXT,
+                activebackground=THEME_BG, activeforeground=THEME_TEXT,
+                selectcolor=THEME_PANEL, font=(family, 12),
+                highlightthickness=0, cursor="hand2",
+            ).pack(fill="x", padx=32, pady=2)
+
+        heading("How do you want to add photos?")
         method = tk.StringVar(value="wired")
         for text, value in [
             ("Android phone with a USB cable (easiest)", "wired"),
             ("Android phone over Wi-Fi (no cable)", "wireless"),
             ("Copy the photos into the folder myself", "manual"),
         ]:
-            tk.Radiobutton(dialog, text=text, variable=method, value=value, anchor="w", justify="left").pack(fill="x", padx=24, pady=2)
+            choice(text, method, value)
 
-        tk.Label(dialog, text="Which photos should it copy?", font=("Helvetica", 11, "bold")).pack(pady=(12, 4))
+        heading("Which photos should it copy?")
         scope = tk.StringVar(value=IMPORT_SCOPE)
         for text, value in [
             ("Only photos taken with the camera (skip screenshots and chats)", "camera"),
             ("All photos and videos, except screenshots and chats", "all_except"),
             ("Everything, including screenshots and chats", "everything"),
         ]:
-            tk.Radiobutton(dialog, text=text, variable=scope, value=value, anchor="w", justify="left").pack(fill="x", padx=24, pady=2)
+            choice(text, scope, value)
 
         reimport = tk.BooleanVar(value=False)
         tk.Checkbutton(
             dialog,
             text="Copy photos I imported before (use this after deleting photos from Google Photos)",
-            variable=reimport, anchor="w", justify="left", wraplength=440,
-        ).pack(fill="x", padx=20, pady=(12, 0))
+            variable=reimport, anchor="w", justify="left", wraplength=560,
+            bg=THEME_BG, fg=THEME_TEXT, activebackground=THEME_BG,
+            activeforeground=THEME_TEXT, selectcolor=THEME_PANEL,
+            font=(family, 12), highlightthickness=0, cursor="hand2",
+        ).pack(fill="x", padx=24, pady=(14, 0))
         tk.Label(
             dialog, text="The app remembers files already copied from this phone and skips them.",
-            anchor="w", justify="left", wraplength=440, fg="#3c4043",
-        ).pack(fill="x", padx=24, pady=(2, 0))
+            anchor="w", justify="left", wraplength=560, fg=THEME_MUTED,
+            bg=THEME_BG, font=(family, 11),
+        ).pack(fill="x", padx=32, pady=(2, 0))
 
         def confirm():
             IMPORT_SCOPE = scope.get()
@@ -1870,7 +1971,12 @@ class App:
             else:
                 self.start("import_" + selected)
 
-        tk.Button(dialog, text="Continue", command=confirm).pack(pady=12)
+        tk.Button(
+            dialog, text="Continue", command=confirm, font=(family, 13, "bold"),
+            bg=THEME_ACCENT, fg="#ffffff", activebackground=THEME_ACCENT_DARK,
+            activeforeground="#ffffff", relief="flat", bd=0,
+            padx=18, pady=8, highlightthickness=0, cursor="hand2",
+        ).pack(pady=16)
         dialog.transient(self.root)
         dialog.grab_set()
 
