@@ -366,22 +366,310 @@ def account_status():
 
 def iphone_instructions():
     emit("iPhone sign-in: use a Mac or Windows computer, not the iPhone browser.")
-    emit("On the computer, click Sign in with Google, sign in, then copy the oauth_token cookie from DevTools.")
+    emit("On the computer, click Sign in with Google. A private browser window opens — sign in there, and the app reads the token automatically.")
+    emit("If the app asks for the token manually, press F12, open Application > Cookies > accounts.google.com, and copy the oauth_token value.")
     emit("For photos: on a Mac, AirDrop them into the google-photos folder or use Open Image Capture.")
     emit("On Windows, connect the iPhone by USB and use Photos > Import, then choose the google-photos folder.")
     emit("You can also use Phone drop page on and pick photos from the iPhone browser on the same Wi-Fi.")
     emit("iPhone browsers do not expose the oauth_token cookie, so sign-in must happen on a computer.")
 
 
-def sign_in():
-    webbrowser.open(SIGNIN_URL)
-    emit("A normal browser window opened. Sign in with your throwaway Google account.")
+def _ensure_cryptography():
+    """Lazily install the 'cryptography' pip package if it is not importable.
+    Used only by the real-browser cookie reader, so the common Playwright-only
+    path never pays the install cost."""
+    import importlib.util
+    if importlib.util.find_spec("cryptography") is not None:
+        return
+    emit("Installing a small helper library to read cookies from your browser...")
+    result = pip_install("cryptography")
+    if result.returncode != 0:
+        warning(f"Could not install cryptography: {result.stderr[-300:]}")
+
+
+def _playwright_auto_signin(timeout_s=600):
+    """Open a private Playwright window pointed at the sign-in URL and harvest
+    the oauth_token cookie directly from that profile once the user signs in.
+
+    Returns the token string on success, or None if the user closed the window
+    or the deadline expired. The profile persists under
+    ~/.photo-backup/browser so a later launch with the same account needs no
+    re-sign-in (the cookie is already in the profile).
+    """
+    ensure_browser()
+    from playwright.sync_api import sync_playwright
+
+    profile = DATA_DIR / "browser"
+    profile.mkdir(parents=True, exist_ok=True)
+    emit("Opening a private sign-in window. Sign in with your throwaway Google account there.")
     emit("If you are using an iPhone, sign in on a computer instead; iPhone browsers do not expose this cookie.")
-    emit("Click I agree. The page may keep spinning; that is normal.")
-    emit("Then press F12 (Windows) or Command+Option+I (Mac).")
-    emit("Open Application/Storage > Cookies > accounts.google.com.")
-    emit("Copy the full value of the cookie named oauth_token.")
-    token = ask_secret("Paste the oauth_token cookie value here. The input is hidden.")
+    emit("After you click 'I agree' the window may keep spinning; that is normal.")
+    emit("Once Google finishes, this app reads the token from that window automatically — no copying needed.")
+
+    deadline = time.time() + timeout_s
+    with sync_playwright() as pw:
+        try:
+            context = launch_signin_context(pw, str(profile))
+        except Exception as exc:
+            warning(f"Could not open the private sign-in window: {exc}")
+            return None
+        try:
+            page = context.pages[0] if context.pages else context.new_page()
+            page.goto(SIGNIN_URL, wait_until="domcontentloaded", timeout=60_000)
+        except Exception as exc:
+            warning(f"Could not load the sign-in page: {exc}")
+            try:
+                context.close()
+            except Exception:
+                pass
+            return None
+
+        last_heartbeat = time.time()
+        while time.time() < deadline:
+            try:
+                cookies = context.cookies("https://accounts.google.com")
+            except Exception as exc:
+                # The user closed the window. Stop waiting instead of polling a
+                # dead context for the rest of the timeout.
+                if "closed" in str(exc).lower():
+                    warning("The sign-in window was closed before the token appeared.")
+                    return None
+                cookies = []
+            token = next((c["value"] for c in cookies if c.get("name") == TOKEN_COOKIE), None)
+            if token:
+                info(f"Captured {TOKEN_COOKIE} from the private sign-in window.")
+                try:
+                    context.close()
+                except Exception:
+                    pass
+                return token
+            now = time.time()
+            if now - last_heartbeat >= 30:
+                debug("Still waiting for the private sign-in window to finish...")
+                last_heartbeat = now
+            time.sleep(1)
+
+        warning("The private sign-in window timed out without producing a token.")
+        try:
+            context.close()
+        except Exception:
+            pass
+        return None
+
+
+def _real_browser_token(timeout_s=300):
+    """Poll the user's normal browser for the oauth_token cookie on
+    accounts.google.com. The user signs in in their own Chrome / Edge as
+    usual; this function reads the cookie from disk after Google has set it.
+    macOS needs Full Disk Access for the app on first run (the OS prompts
+    automatically). Returns the token string or None."""
+    emit("Sign in with your throwaway Google account in your normal browser (Chrome or Edge).")
+    emit("After you sign in and land on the Google account page, this app picks up the token from your browser.")
+    emit("If this fails, use the manual paste step below.")
+
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        token = _read_cookie_from_normal_browser()
+        if token:
+            info(f"Read {TOKEN_COOKIE} from the user's normal browser.")
+            return token
+        time.sleep(2)
+    warning("Could not read the token from your normal browser within the time limit.")
+    return None
+
+
+def _read_cookie_from_normal_browser():
+    """One-shot read of the oauth_token cookie from the user's default browser.
+    Returns the cookie value or None.
+      - macOS Chrome: ~/Library/Application Support/Google/Chrome/<Profile>/Cookies
+      - Windows Chrome / Edge: %LOCALAPPDATA%/<Browser>/User Data/Default/Cookies
+      - Linux Chrome: ~/.config/google-chrome/Default/Cookies
+    Values are AES-encrypted by Chrome; we decrypt with the OS key
+    (DPAPI on Windows, Keychain on macOS, fixed key on Linux).
+    """
+    def _cookie_files(base):
+        """List the per-profile Cookies files under a browser's user-data dir.
+        macOS TCC can allow exists() but deny listing, so this never raises."""
+        try:
+            if not base.exists():
+                return []
+            return [d / "Cookies" for d in base.iterdir()
+                    if d.is_dir() and (d / "Cookies").exists()]
+        except (PermissionError, OSError):
+            return []
+
+    def chrome_cookie_candidates():
+        if IS_MAC:
+            return _cookie_files(Path.home() / "Library/Application Support/Google/Chrome")
+        if IS_WINDOWS:
+            return _cookie_files(Path(os.environ.get("LOCALAPPDATA", "")) / "Google/Chrome/User Data")
+        return _cookie_files(Path.home() / ".config/google-chrome")
+
+    def edge_cookie_candidates():
+        if IS_WINDOWS:
+            return _cookie_files(Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft/Edge/User Data")
+        if IS_MAC:
+            return _cookie_files(Path.home() / "Library/Application Support/Microsoft Edge")
+        return []
+
+    def read_sqlite_cookie(path, domain, name):
+        import sqlite3 as _sqlite3
+        tmp = None
+        try:
+            # Chrome keeps the cookie DB in WAL mode, and a cookie set moments
+            # ago may exist only in the -wal file. Copy all three so a fresh
+            # token is visible.
+            fd, tmp_name = tempfile.mkstemp(prefix="cookies_", suffix=".db")
+            os.close(fd)
+            tmp = Path(tmp_name)
+            shutil.copyfile(path, tmp)
+            for suffix in ("-wal", "-shm"):
+                sidecar = Path(str(path) + suffix)
+                if sidecar.exists():
+                    shutil.copyfile(sidecar, Path(str(tmp) + suffix))
+            conn = _sqlite3.connect(str(tmp))
+            try:
+                row = conn.execute(
+                    "SELECT encrypted_value FROM cookies WHERE host_key LIKE ? AND name = ?",
+                    (f"%{domain}", name),
+                ).fetchone()
+            finally:
+                conn.close()
+            if not row or not row[0]:
+                return None
+            return _decrypt_chrome_cookie(row[0])
+        except Exception:
+            return None
+        finally:
+            if tmp is not None:
+                for suffix in ("", "-wal", "-shm"):
+                    try:
+                        Path(str(tmp) + suffix).unlink()
+                    except OSError:
+                        pass
+
+    def _decrypt_chrome_cookie(encrypted):
+        if not encrypted:
+            return None
+        if IS_WINDOWS:
+            return _decrypt_chrome_cookie_windows(encrypted)
+        if IS_LINUX:
+            return _decrypt_chrome_cookie_linux(encrypted)
+        if IS_MAC:
+            return _decrypt_chrome_cookie_macos(encrypted)
+        return None
+
+    def _decrypt_chrome_cookie_windows(encrypted):
+        if encrypted[:3] in (b"v10", b"v20"):
+            encrypted = encrypted[3:]
+        _ensure_cryptography()
+        try:
+            import ctypes
+            from ctypes import wintypes
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+
+            class DATA_BLOB(ctypes.Structure):
+                _fields_ = [("cbData", wintypes.DWORD),
+                            ("pbData", ctypes.POINTER(ctypes.c_byte))]
+
+            local_state = Path(os.environ.get("LOCALAPPDATA", "")) / "Google/Chrome/User Data/Local State"
+            if not local_state.exists():
+                return None
+            state = json.loads(local_state.read_text(encoding="utf-8", errors="replace"))
+            dpapi_key = base64.b64decode(state["os_crypt"]["encrypted_key"])
+            dpapi_key = dpapi_key[5:]  # strip the 'DPAPI' prefix
+
+            blob_in = DATA_BLOB(len(dpapi_key),
+                                ctypes.create_string_buffer(dpapi_key, len(dpapi_key)))
+            blob_out = DATA_BLOB()
+            if not crypt32.CryptUnprotectData(
+                    ctypes.byref(blob_in), None, None, None, None,
+                    0, ctypes.byref(blob_out)):
+                return None
+            aes_key = ctypes.string_at(blob_out.pbData, blob_out.cbData)
+            kernel32.LocalFree(blob_out.pbData)
+
+            from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+            nonce = encrypted[0:12]
+            ciphertext_and_tag = encrypted[12:]
+            tag = ciphertext_and_tag[-16:]
+            ciphertext = ciphertext_and_tag[:-16]
+            cipher = Cipher(algorithms.AES(aes_key), modes.GCM(nonce, tag))
+            dec = cipher.decryptor()
+            return (dec.update(ciphertext) + dec.finalize()).decode("utf-8", errors="replace")
+        except Exception:
+            return None
+
+    def _decrypt_chrome_cookie_linux(encrypted):
+        if encrypted[:3] != b"v10":
+            return None
+        encrypted = encrypted[3:]
+        _ensure_cryptography()
+        try:
+            from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+        except ImportError:
+            return None
+        key = hashlib.pbkdf2_hmac("sha1", b"password", b"salt", 1, dklen=16)
+        iv = encrypted[:16]
+        ciphertext = encrypted[16:]
+        cipher = Cipher(algorithms.AES(key), modes.CBC(iv))
+        dec = cipher.decryptor()
+        plaintext = dec.update(ciphertext) + dec.finalize()
+        pad = plaintext[-1]
+        return plaintext[:-pad].decode("utf-8", errors="replace")
+
+    def _decrypt_chrome_cookie_macos(encrypted):
+        if encrypted[:1] != b"s":
+            return None
+        encrypted = encrypted[1:]
+        _ensure_cryptography()
+        try:
+            result = subprocess.run(
+                ["security", "find-generic-password", "-w",
+                 "-s", "Chrome Safe Storage", "-a", "Chrome"],
+                capture_output=True, timeout=10)
+            if result.returncode != 0:
+                return None
+            password = result.stdout.decode("utf-8").strip()
+        except Exception:
+            return None
+        try:
+            from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+        except ImportError:
+            return None
+        key = hashlib.pbkdf2_hmac("sha1", password.encode("utf-8"), b"salt", 1003, dklen=16)
+        iv = encrypted[:16]
+        ciphertext = encrypted[16:]
+        cipher = Cipher(algorithms.AES(key), modes.CBC(iv))
+        dec = cipher.decryptor()
+        plaintext = dec.update(ciphertext) + dec.finalize()
+        pad = plaintext[-1]
+        return plaintext[:-pad].decode("utf-8", errors="replace")
+
+    for cookie_file in chrome_cookie_candidates() + edge_cookie_candidates():
+        token = read_sqlite_cookie(cookie_file, "accounts.google.com", TOKEN_COOKIE)
+        if token:
+            return token
+    return None
+
+
+def sign_in():
+    """Try the private Playwright window first, then the user's normal browser,
+    then the manual paste. Returns once sign-in succeeds or the user cancels."""
+    emit("Starting sign-in...")
+    token = _playwright_auto_signin()
+    if not token:
+        emit("The private window did not produce a token. Trying your normal browser...")
+        token = _real_browser_token()
+    if not token:
+        emit("Could not read the token automatically. You can paste it manually.")
+        webbrowser.open(SIGNIN_URL)
+        emit("A normal browser window opened. Sign in with your throwaway Google account.")
+        emit("After you click 'I agree', press F12 (Windows) or Command+Option+I (Mac).")
+        emit("Open Application/Storage > Cookies > accounts.google.com.")
+        emit("Copy the full value of the cookie named oauth_token.")
+        token = ask_secret("Paste the oauth_token cookie value here. The input is hidden.")
     if not token:
         emit("No token was entered. Nothing was changed.")
         return

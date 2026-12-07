@@ -12,11 +12,11 @@ One script that handles the whole backup workflow. Anyone who has this script ha
 
 **Linux:** run `python3 photo_backup.py`. Most Linux distributions include Python 3. If Tkinter is missing, install it with `sudo apt install python3-tk` or the equivalent for your distribution.
 
-The first run downloads only the uploader binary. When Android import is used, the app installs Android Platform Tools automatically and verifies the download. Sign-in uses your normal browser, then asks you to paste the `oauth_token` cookie into a hidden input box. Google blocks automated sign-in windows, so this manual step is the reliable path. The uploader checksum is verified before use. The app checks for an existing account at startup and starts the background watcher, so you only need to sign in once.
+The first run downloads only the uploader binary. When Android import is used, the app installs Android Platform Tools automatically and verifies the download. Sign-in is automatic: the app opens a private browser window, you sign in there, and the app reads the `oauth_token` cookie from that window for you. If the private window does not produce a token, the app falls back to reading the cookie from your normal browser (Chrome or Edge), and if that also fails, it asks you to paste the cookie manually. The uploader checksum is verified before use. The app checks for an existing account at startup and starts the background watcher, so you only need to sign in once.
 
 ## Workflow
 
-1. Click **Sign in with Google**. Your normal browser opens. Sign in with your own throwaway Google account and click **I agree**. The page may keep spinning; that is normal. The app asks you to paste the `oauth_token` cookie, then saves it locally.
+1. Click **Sign in with Google**. A private browser window opens. Sign in with your own throwaway Google account and click **I agree**. The page may keep spinning; that is normal. The app reads the `oauth_token` cookie from that window automatically and saves it locally. If the private window does not produce a token, the app tries to read it from your normal Chrome or Edge browser, then asks you to paste it manually as a last resort.
 2. The bar at the top turns green and shows **✓ Signed in as ...**. You do not need to sign in again. On later launches the app finds the saved account, starts the background watcher, and shows the same green bar.
 3. Click **Add photos**. Choose the import method and which phone folders to scan:
    - **Android, USB cable** — wired ADB.

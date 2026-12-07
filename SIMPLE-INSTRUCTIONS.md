@@ -26,12 +26,11 @@ You now have a folder called `photo-backup-main`. Keep it. The app files must st
 4. A window called **Photo Backup** opens.
 5. The bar at the top shows the account state. If it is green and says **✓ Signed in as ...**, the app remembers your account. Skip to step 8.
 6. Click **Sign in with Google**.
-7. Your normal browser opens. Sign in with your own throwaway Google account, then click **I agree**.
+7. A private browser window opens. Sign in with your own throwaway Google account, then click **I agree**.
    - The sign-in page may keep spinning. That is normal.
-   - Press **F12** on Windows or **Command+Option+I** on Mac.
-   - Open **Application** or **Storage > Cookies > accounts.google.com**.
-   - Copy the full value of the cookie named **oauth_token**.
-   - Go back to the Photo Backup window and paste it into the hidden box. Press **OK**.
+   - The Photo Backup app reads the token from that window automatically — you do not need to copy anything.
+   - If the private window does not produce a token, the app tries your normal Chrome or Edge browser automatically.
+   - Only if both of those fail will the app ask you to paste the cookie manually. If it does, press **F12** on Windows or **Command+Option+I** on Mac, open **Application > Cookies > accounts.google.com**, copy the **oauth_token** value, and paste it into the hidden box.
    - The bar turns green when the app saves the account.
    - Wait for the message **Done**.
 8. A folder called `google-photos` appears on your Desktop.
@@ -44,8 +43,8 @@ You now have a folder called `photo-backup-main`. Keep it. The app files must st
    - The app uses its own private Python and downloads it if needed. This needs an internet connection. You do not need to install Python yourself.
 3. The bar at the top shows the account state. If it is green and says **✓ Signed in as ...**, the app remembers your account. Skip to step 8.
 4. Click **Sign in with Google**.
-5. Your normal browser opens. Sign in with your own throwaway Google account, then click **I agree**.
-6. Press **F12**, open **Application > Cookies > accounts.google.com**, and copy the **oauth_token** cookie value. Paste it into the hidden box in Photo Backup and press **OK**.
+5. A private browser window opens. Sign in with your own throwaway Google account, then click **I agree**.
+6. The app reads the token from that window automatically. If it does not, the app tries your normal Chrome or Edge browser automatically. Only if both fail will it ask you to paste the cookie manually — then press **F12**, open **Application > Cookies > accounts.google.com**, copy the **oauth_token** value, and paste it into the hidden box.
 7. The bar turns green when the app saves the account. Go back to the Photo Backup window and wait for **Done**.
 8. A folder called `google-photos` appears on your Desktop.
 9. Copy photos or videos into that folder. They upload automatically in the background.
