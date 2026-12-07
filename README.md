@@ -29,6 +29,16 @@ The first run downloads only the uploader binary. When Android import is used, t
 
 On macOS, the Desktop item `google-photos` is a shortcut to `~/google-photos`. macOS privacy rules block background access to the real Desktop folder, so the app reads the home-directory folder through the shortcut. On Windows and Linux, the folder is real.
 
+## Duplicate protection and the permanent list
+
+Before uploading, the app calculates a SHA-256 hash of the file and compares it with `uploaded-photos.csv` in `~/.photo-backup`. If the same bytes were uploaded before, under any filename, the app skips the upload and marks the copy as done. This prevents duplicates when a photo is copied again, renamed, or imported a second time.
+
+The list is permanent. Cleanup, restore, and re-import never remove entries. Each row records the hash, size, upload date, filename, local path, and Google media key. Click **Open photo list** to view it in a spreadsheet app.
+
+The list only knows about files uploaded by this app on this computer. It cannot see photos that other phones, the Google Photos app, or an earlier version of this tool added to the same account. The uploader has an internal hash check, but during testing it missed files that this app had already uploaded, so the app relies on its own list.
+
+**Copy photos I imported before** clears the saved upload record for the copied files and lets them upload again, even when their hashes are in the list.
+
 ## Phone drop page
 
 Click **Phone drop page on** to start a small web page on your local network. Open the displayed address in a phone browser and pick photos to upload. Click **Phone drop page off** when done.
@@ -45,6 +55,7 @@ Use this page only on a trusted home network. It has no login and is not encrypt
 - **Restore deleted files** — move files back from `Deleted after upload`.
 - **Check status** — show upload count, pending retries, and recent uploads.
 - **Open log** — open the activity log.
+- **Open photo list** — open `uploaded-photos.csv`, the permanent record of uploaded files.
 - **Run diagnostics** — show the app path, folders, account, uploader checksum state, autostart state, and upload counts.
 - **Open backup folder** — open `google-photos` in Finder or Explorer.
 - **Stop backups** / **Start backups** — stop or start the background watcher.

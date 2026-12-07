@@ -80,6 +80,8 @@ You can also click **Phone drop page on**, open the address shown in the window 
 ## Check progress and clean up
 
 - **Check status** shows how many files uploaded and whether any are waiting to retry.
+- **Open photo list** shows every file that was uploaded, with its upload date and filename. This list is permanent. Cleanup never removes entries from it.
+- The app checks each file before uploading and skips a copy when the same photo was uploaded before, even under a different name.
 - **Clean up uploaded files** shows a count, then moves verified local copies into `Deleted after upload`.
 - **Restore deleted files** moves them back if you changed your mind.
 - Files in `Deleted after upload` are permanently removed after 7 days.

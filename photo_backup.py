@@ -14,6 +14,7 @@ report. Set PHOTO_BACKUP_LOG=DEBUG to record per-file decisions.
 """
 
 import base64
+import csv
 import hashlib
 import importlib
 import json
@@ -59,6 +60,7 @@ DB_PATH = DATA_DIR / "gphotos.db"
 LOG_PATH = DATA_DIR / "activity.log"
 LOG_ARCHIVE = DATA_DIR / "activity.log.1"
 WATCH_OUT_PATH = DATA_DIR / "watcher.out"
+LIST_PATH = DATA_DIR / "uploaded-photos.csv"
 LOG_MAX_BYTES = 2 * 1024 * 1024
 LOG_LEVELS = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40}
 LOG_LEVEL = os.environ.get("PHOTO_BACKUP_LOG", "INFO").upper()
@@ -300,6 +302,14 @@ def init_db():
             "CREATE TABLE IF NOT EXISTS imports ("
             "device TEXT, remote TEXT, imported_at TEXT, "
             "PRIMARY KEY (device, remote))"
+        )
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS archive ("
+            "sha256 TEXT PRIMARY KEY, path TEXT, name TEXT, size INTEGER, "
+            "uploaded_at TEXT, media_key TEXT)"
+        )
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS reupload (path TEXT PRIMARY KEY)"
         )
         connection.commit()
     finally:
@@ -664,11 +674,13 @@ def remember_imports(device, remotes):
         connection.close()
 
 
-def reset_upload_record(path):
+def reset_upload_record(path, allow_reupload=False):
     connection = sqlite3.connect(DB_PATH)
     try:
         connection.execute("DELETE FROM uploads WHERE path = ?", (str(path),))
         connection.execute("DELETE FROM retry_queue WHERE path = ?", (str(path),))
+        if allow_reupload:
+            connection.execute("INSERT OR REPLACE INTO reupload(path) VALUES (?)", (str(path),))
         connection.commit()
     finally:
         connection.close()
@@ -807,7 +819,7 @@ def scan_phone(serial):
         else:
             copied += 1
             remember_imports(device, [remote])
-            reset_upload_record(destination)
+            reset_upload_record(destination, allow_reupload=FORCE_REIMPORT)
             debug(f"Copied {remote} to {destination}")
         if index % 100 == 0:
             emit(f"Copied {index} of {len(pairs)}.")
@@ -1152,6 +1164,110 @@ def save_upload(path, media_key):
         connection.close()
 
 
+def append_list_row(sha, size, uploaded_at, name, path, media_key):
+    is_new = not LIST_PATH.exists()
+    with open(LIST_PATH, "a", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        if is_new:
+            writer.writerow(["sha256", "size", "uploaded_at", "name", "path", "media_key"])
+        writer.writerow([sha, size, uploaded_at, name, str(path), media_key])
+
+
+def archive_add(path, sha, media_key, uploaded_at=None):
+    stamp = uploaded_at or datetime.now().isoformat(timespec="seconds")
+    connection = sqlite3.connect(DB_PATH)
+    try:
+        cursor = connection.execute(
+            "INSERT OR IGNORE INTO archive(sha256, path, name, size, uploaded_at, media_key) "
+            "VALUES (?,?,?,?,?,?)",
+            (sha, str(path), path.name, path.stat().st_size, stamp, media_key),
+        )
+        connection.commit()
+        added = cursor.rowcount > 0
+    finally:
+        connection.close()
+    if added:
+        append_list_row(sha, path.stat().st_size, stamp, path.name, path, media_key)
+    return added
+
+
+def archive_lookup(sha):
+    connection = sqlite3.connect(DB_PATH)
+    try:
+        row = connection.execute(
+            "SELECT media_key, name, uploaded_at FROM archive WHERE sha256 = ?", (sha,)
+        ).fetchone()
+    finally:
+        connection.close()
+    return row
+
+
+def archive_sizes():
+    connection = sqlite3.connect(DB_PATH)
+    try:
+        return {row[0] for row in connection.execute("SELECT DISTINCT size FROM archive")}
+    finally:
+        connection.close()
+
+
+def needs_reupload(path):
+    connection = sqlite3.connect(DB_PATH)
+    try:
+        row = connection.execute("SELECT 1 FROM reupload WHERE path = ?", (str(path),)).fetchone()
+        return row is not None
+    finally:
+        connection.close()
+
+
+def clear_reupload(path):
+    connection = sqlite3.connect(DB_PATH)
+    try:
+        connection.execute("DELETE FROM reupload WHERE path = ?", (str(path),))
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def archive_count():
+    connection = sqlite3.connect(DB_PATH)
+    try:
+        return connection.execute("SELECT COUNT(*) FROM archive").fetchone()[0]
+    finally:
+        connection.close()
+
+
+def backfill_archive():
+    """Add a hash for uploads recorded before the permanent list existed."""
+    init_db()
+    connection = sqlite3.connect(DB_PATH)
+    try:
+        rows = connection.execute(
+            "SELECT path, name, size, uploaded_at, media_key FROM uploads "
+            "WHERE path NOT IN (SELECT path FROM archive)"
+        ).fetchall()
+    finally:
+        connection.close()
+
+    added = 0
+    if rows:
+        info(f"Building the permanent list from {len(rows)} earlier uploads...")
+    for path_text, name, size, uploaded_at, media_key in rows:
+        path = Path(path_text)
+        try:
+            if not path.is_file() or path.stat().st_size != size:
+                continue
+            digest = sha256(path)
+        except OSError as exc:
+            warning(f"Could not hash {name}: {exc}")
+            continue
+        if archive_add(path, digest, media_key or "", uploaded_at):
+            added += 1
+    if added:
+        info(f"Added {added} earlier uploads to the permanent list.")
+    else:
+        debug("Permanent list is up to date.")
+
+
 def queue_retry(path, attempts):
     connection = sqlite3.connect(DB_PATH)
     try:
@@ -1210,10 +1326,13 @@ def watch_loop():
         f"Watcher started. Python {sys.version.split()[0]}, "
         f"scope {IMPORT_SCOPE}, drop folder {DROP_DIR}"
     )
+    backfill_archive()
     while not stop_event.is_set():
         try:
             needed = 0
             scanned = 0
+            skipped = 0
+            sizes = archive_sizes()
             for path in DROP_DIR.rglob("*"):
                 if stop_event.is_set():
                     break
@@ -1228,13 +1347,34 @@ def watch_loop():
                 if not stable(path):
                     debug(f"Skipping {path.name}: still being copied")
                     continue
-                needed += 1
+
                 size = path.stat().st_size
+                digest = None
+                if not needs_reupload(path) and size in sizes:
+                    hashed = time.time()
+                    digest = sha256(path)
+                    debug(f"Hashed {path.name} in {time.time() - hashed:.1f}s")
+                    entry = archive_lookup(digest)
+                    if entry:
+                        media_key, archived_name, archived_at = entry
+                        save_upload(path, media_key)
+                        skipped += 1
+                        info(
+                            f"Skipped {path.name}: identical to {archived_name}, "
+                            f"already uploaded on {archived_at[:10]}."
+                        )
+                        continue
+
+                needed += 1
+                if digest is None:
+                    digest = sha256(path)
                 started = time.time()
                 ok, detail = upload_file(path)
                 elapsed = time.time() - started
                 if ok:
                     save_upload(path, detail)
+                    archive_add(path, digest, detail)
+                    clear_reupload(path)
                     info(
                         f"Uploaded {path.name} ({size} bytes) in {elapsed:.1f}s, "
                         f"media key {detail or 'unknown'}"
@@ -1248,7 +1388,10 @@ def watch_loop():
                     attempts = (row[0] if row else 0) + 1
                     queue_retry(path, attempts)
                     warning(f"Failed {path.name} (attempt {attempts}): {detail}")
-            debug(f"Scan finished: {scanned} media files, {needed} needed upload.")
+            debug(
+                f"Scan finished: {scanned} media files, {needed} needed upload, "
+                f"{skipped} skipped as duplicates."
+            )
         except Exception:  # noqa: BLE001 - keep the watcher alive
             error(f"Watcher error: {traceback.format_exc().strip()}")
         stop_event.wait(30)
@@ -1266,7 +1409,13 @@ def status_text():
         ).fetchall()
     finally:
         connection.close()
-    lines = [f"Uploaded files: {total}", f"Pending retries: {pending}", "", "Recent uploads:"]
+    lines = [
+        f"Uploaded files: {total}",
+        f"Photos in permanent list: {archive_count()}",
+        f"Pending retries: {pending}",
+        "",
+        "Recent uploads:",
+    ]
     lines.extend(f"  {ts}  {name}" for ts, name in recent)
     return "\n".join(lines) if recent else "\n".join(lines + ["  (none yet)"])
 
@@ -1381,7 +1530,26 @@ def open_log():
     emit(f"Log file: {LOG_PATH}")
 
 
+def open_list():
+    ensure_dirs()
+    init_db()
+    if not LIST_PATH.exists():
+        with open(LIST_PATH, "w", newline="", encoding="utf-8") as handle:
+            csv.writer(handle).writerow(["sha256", "size", "uploaded_at", "name", "path", "media_key"])
+    if IS_MAC:
+        subprocess.run(["open", str(LIST_PATH)], check=False)
+    elif IS_WINDOWS:
+        subprocess.run(["notepad", str(LIST_PATH)], check=False)
+    else:
+        subprocess.run(["xdg-open", str(LIST_PATH)], check=False)
+    info(f"Permanent list opened: {LIST_PATH} ({archive_count()} entries)")
+    emit(f"Permanent list: {LIST_PATH}")
+    emit(f"Files listed: {archive_count()}")
+
+
 def doctor_report():
+    ensure_dirs()
+    init_db()
     lines = [
         "Photo Backup diagnostics",
         f"Time: {datetime.now().isoformat(timespec='seconds')}",
@@ -1392,6 +1560,7 @@ def doctor_report():
         f"Log file: {LOG_PATH}",
         f"Log level: {LOG_LEVEL}",
         f"Account: {account_status() or 'none'}",
+        f"Permanent list: {LIST_PATH} ({archive_count()} entries)",
     ]
     binary = bin_path()
     if binary.exists():
@@ -1442,6 +1611,7 @@ def worker(action):
         "stop": stop_background,
         "start": start_backups,
         "log": open_log,
+        "list": open_list,
         "doctor": run_doctor,
         "import_wired": import_wired,
         "import_wireless": import_wireless,
@@ -1473,7 +1643,7 @@ class App:
         UI = self
         self.root = tk.Tk()
         self.root.title("Photo Backup")
-        self.root.geometry("760x660")
+        self.root.geometry("780x700")
         self.account_email = None
         self.backups_running = None
 
@@ -1520,6 +1690,7 @@ class App:
             ("Phone drop page on", lambda: self.start("web_start")),
             ("Phone drop page off", lambda: self.start("web_stop")),
             ("Open log", lambda: self.start("log")),
+            ("Open photo list", lambda: self.start("list")),
             ("Run diagnostics", lambda: self.start("doctor")),
             ("Check for updates", lambda: self.start("update")),
         ]
