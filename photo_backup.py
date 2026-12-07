@@ -1645,25 +1645,27 @@ def worker(action):
 
 
 ACCOUNT_COLORS = {
-    "signed_in": ("#e6f4ea", "#137333"),
-    "signed_out": ("#fef7e0", "#8a5300"),
-    "checking": ("#f1f3f4", "#3c4043"),
+    "signed_in": ("#dfe7de", "#2f5a38"),
+    "signed_out": ("#ece3d3", "#6b5327"),
+    "checking": ("#e2e2df", "#3c4043"),
 }
 
-# The window is themed explicitly in light colours. Tk does not follow the
-# macOS dark-mode setting, so inheriting system colours gives black text on a
-# black window; every widget therefore sets its own colours.
-THEME_BG = "#f7f4ee"
-THEME_PANEL = "#ffffff"
-THEME_TEXT = "#1f1f1f"
-THEME_MUTED = "#5f6368"
-THEME_ACCENT = "#1558d6"
-THEME_ACCENT_DARK = "#0d47a1"
-THEME_BORDER = "#ddd7cb"
+# The window is themed explicitly. Tk does not follow the macOS dark-mode
+# setting, so inheriting system colours gives black text on a black window;
+# every widget therefore sets its own colours. The palette is muted grey to
+# keep glare down and the interface quiet.
+THEME_BG = "#e4e4e1"
+THEME_PANEL = "#efefec"
+THEME_TEXT = "#242424"
+THEME_MUTED = "#5b5b5b"
+THEME_ACCENT = "#3c4a55"
+THEME_ACCENT_DARK = "#2b363f"
+THEME_BORDER = "#c9c9c3"
+THEME_TROUGH = "#d6d6d1"
 
-# Prefer an elegant serif when the system has one; fall back gracefully so the
-# app still looks right on Linux and Windows.
-UI_FONT_STACK = ("Baskerville", "Hoefler Text", "Georgia", "Palatino", "Times New Roman")
+# Minitab uses Segoe UI on Windows, and Lucida Grande on macOS. Prefer those,
+# then fall back to other neutral UI sans fonts.
+UI_FONT_STACK = ("Segoe UI", "Lucida Grande", "Helvetica Neue", "Arial", "Helvetica")
 
 
 def pick_ui_font_family(root):
@@ -1684,7 +1686,7 @@ class App:
         UI = self
         self.root = tk.Tk()
         self.root.title("Photo Backup")
-        self.root.geometry("820x820")
+        self.root.geometry("880x820")
         self.root.configure(bg=THEME_BG)
         self.family = pick_ui_font_family(self.root)
         self.account_email = None
@@ -1781,7 +1783,7 @@ class App:
             pass
         style.configure(
             "PhotoBackup.Horizontal.TProgressbar",
-            background=THEME_ACCENT, troughcolor="#e9e4d9",
+            background=THEME_ACCENT, troughcolor=THEME_TROUGH,
             bordercolor=THEME_BORDER, lightcolor=THEME_ACCENT, darkcolor=THEME_ACCENT,
         )
         self.progress = ttk.Progressbar(
