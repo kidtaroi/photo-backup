@@ -1049,6 +1049,23 @@ def progress_info():
     return done, len(paths), current
 
 
+def steps_status():
+    """Everything the three-step guide needs, in one read.
+
+    Returns (ever_uploaded, done, total, activity) where done/total describe the
+    files currently waiting in the folder.
+    """
+    ensure_dirs()
+    init_db()
+    connection = sqlite3.connect(DB_PATH)
+    try:
+        ever = connection.execute("SELECT COUNT(*) FROM uploads").fetchone()[0]
+    finally:
+        connection.close()
+    done, total, current = progress_info()
+    return ever, done, total, current
+
+
 def restore_uploaded():
     ensure_dirs()
     moved = 0
@@ -1841,12 +1858,6 @@ class App:
         for column in range(3):
             buttons.columnconfigure(column, weight=1)
 
-        self.progress_frame = tk.Frame(self.root, bg=THEME_BG)
-        self.progress_frame.pack(fill="x", padx=18, pady=(10, 2))
-        tk.Label(
-            self.progress_frame, text="Backup progress", bg=THEME_BG, fg=THEME_MUTED,
-            font=(self.family, 12, "bold"),
-        ).pack(anchor="w")
         style = ttk.Style(self.root)
         try:
             # 'clam' honours our colours; the native macOS theme ignores them
@@ -1858,24 +1869,57 @@ class App:
             "PhotoBackup.Horizontal.TProgressbar",
             background=THEME_ACCENT, troughcolor=THEME_TROUGH,
             bordercolor=THEME_BORDER, lightcolor=THEME_ACCENT, darkcolor=THEME_ACCENT,
+            thickness=8,
         )
-        self.progress = ttk.Progressbar(
-            self.progress_frame, mode="determinate",
-            style="PhotoBackup.Horizontal.TProgressbar",
-        )
-        self.progress.pack(fill="x", pady=4)
-        self.progress_label = tk.Label(
-            self.progress_frame, text="Idle", anchor="w",
-            bg=THEME_BG, fg=THEME_TEXT, font=(self.family, 11),
-        )
-        self.progress_label.pack(fill="x")
+
+        self.progress_frame = tk.Frame(self.root, bg=THEME_BG)
+        self.progress_frame.pack(fill="x", padx=18, pady=(10, 2))
+
+        # Three-step guide: each step shows its own bar and a one-line status.
+        self.step_rows = []
+        for index, title in enumerate(
+            ("Connect your Google account",
+             "Add photos from your phone",
+             "Back up to Google Photos"),
+            start=1,
+        ):
+            row = tk.Frame(self.progress_frame, bg=THEME_BG)
+            row.pack(fill="x", pady=(8, 0))
+            marker = tk.Label(
+                row, text=str(index), width=2, anchor="w", bg=THEME_BG,
+                fg=THEME_MUTED, font=(self.family, 13, "bold"),
+            )
+            marker.pack(side="left", anchor="n")
+            body = tk.Frame(row, bg=THEME_BG)
+            body.pack(side="left", fill="x", expand=True, padx=(8, 0))
+            title_label = tk.Label(
+                body, text=title, anchor="w", bg=THEME_BG, fg=THEME_MUTED,
+                font=(self.family, 13, "bold"),
+            )
+            title_label.pack(fill="x")
+            bar = ttk.Progressbar(
+                body, mode="determinate", maximum=100,
+                style="PhotoBackup.Horizontal.TProgressbar",
+            )
+            bar.pack(fill="x", pady=(3, 0))
+            detail = tk.Label(
+                body, text="", anchor="w", bg=THEME_BG, fg=THEME_MUTED,
+                font=(self.family, 11),
+            )
+            detail.pack(fill="x")
+            self.step_rows.append(
+                {"marker": marker, "title": title_label, "bar": bar, "detail": detail}
+            )
+        # Kept for compatibility with code and tests that read the overall bar.
+        self.progress = self.step_rows[2]["bar"]
+        self.progress_label = self.step_rows[2]["detail"]
 
         tk.Label(
             self.root, text="Activity log", bg=THEME_BG, fg=THEME_MUTED,
             font=(self.family, 12, "bold"),
         ).pack(anchor="w", padx=18, pady=(10, 2))
         self.status = tk.Text(
-            self.root, height=10, wrap="word", font=(self.family, 11),
+            self.root, height=9, wrap="word", font=(self.family, 11),
             bg=THEME_PANEL, fg=THEME_TEXT, insertbackground=THEME_TEXT,
             relief="solid", bd=1, highlightthickness=0,
             highlightbackground=THEME_BORDER, padx=8, pady=6,
@@ -1897,9 +1941,12 @@ class App:
         if self.more_frame.winfo_manager():
             self.more_frame.pack_forget()
             self.more_toggle.configure(text="▸ More options")
+            self.status.configure(height=9)
         else:
             self.more_frame.pack(fill="x", before=self.progress_frame)
             self.more_toggle.configure(text="▾ More options")
+            # Give the extra rows their space from the log, not the window.
+            self.status.configure(height=4)
 
     def refresh_guide(self):
         """Show one plain-English next step and make the primary button match it."""
@@ -1908,16 +1955,14 @@ class App:
             label, command = "Please wait…", None
         elif not self.account_email:
             step = (
-                "Step 1 of 3 — Connect your Google account.\n"
-                "Click the blue button. Sign in with a throwaway Google account (not your "
-                "main one) and click 'I agree'. You only do this once."
+                "Click the button below. Sign in with a throwaway Google account "
+                "(not your main one) and click 'I agree'. You only do this once."
             )
             label, command = "Connect Google account", lambda: self.start("signin")
         else:
             step = (
-                "Step 2 of 3 — Add your photos.\n"
-                "Connect your phone, or copy photos into the 'google-photos' folder on "
-                "your Desktop. They upload automatically."
+                "Connect your phone, or copy photos into the 'google-photos' folder "
+                "on your Desktop. They upload automatically."
             )
             label, command = "Add photos from phone", self.choose_import
 
@@ -1963,6 +2008,8 @@ class App:
         self.banner_title.configure(text=title, fg=foreground)
         self.banner_detail.configure(text=detail, fg=THEME_MUTED)
         self.refresh_guide()
+        if hasattr(self, "last_progress"):
+            self.refresh_steps()
 
     def start(self, action):
         self.signin_button.configure(state="disabled")
@@ -2071,20 +2118,59 @@ class App:
             # Re-enable whatever the current step's primary action is.
             self.refresh_guide()
 
+    def _set_step(self, index, state, detail, value):
+        row = self.step_rows[index]
+        if state == "done":
+            marker, colour = "✓", ACCOUNT_COLORS["signed_in"][1]
+        elif state == "current":
+            marker, colour = str(index + 1), THEME_TEXT
+        else:
+            marker, colour = str(index + 1), THEME_MUTED
+        row["marker"].configure(text=marker, fg=colour)
+        row["title"].configure(fg=colour)
+        row["detail"].configure(text=detail)
+        row["bar"].configure(value=max(0, min(100, value)))
+
+    def refresh_steps(self):
+        """Fill the three-step guide from real state."""
+        ever, done, total, current = steps_status()
+        signed_in = bool(self.account_email)
+        plural = "photo" if total == 1 else "photos"
+
+        # 1. Google account
+        if signed_in:
+            self._set_step(0, "done", f"Connected as {self.account_email}", 100)
+        else:
+            self._set_step(0, "current", "Not connected yet", 0)
+
+        # 2. Photos added
+        if total:
+            self._set_step(1, "done", f"{total} {plural} waiting in the folder", 100)
+        elif ever:
+            self._set_step(1, "done", f"{ever} photos added so far", 100)
+        elif signed_in:
+            self._set_step(1, "current", "Copy photos into the 'google-photos' folder", 0)
+        else:
+            self._set_step(1, "pending", "Connect your account first", 0)
+
+        # 3. Upload
+        if total:
+            percent = done * 100 / total
+            detail = current or f"{done} of {total} {plural} uploaded"
+            self._set_step(2, "current", detail, percent)
+        elif ever:
+            self._set_step(2, "done", f"All uploaded. {ever} photos backed up so far.", 100)
+        else:
+            self._set_step(2, "pending", "Nothing waiting to upload", 0)
+
+        if (done, total) != self.last_progress:
+            debug(f"Progress {done} of {total} files uploaded.")
+            self.last_progress = (done, total)
+
     def refresh_progress(self):
         try:
             self.sync_banner()
-            done, total, current = progress_info()
-            self.progress.configure(maximum=max(total, 1), value=done)
-            if current:
-                self.progress_label.configure(text=f"Last activity: {current}")
-            elif total:
-                self.progress_label.configure(text=f"{done} of {total} files uploaded")
-            else:
-                self.progress_label.configure(text="Idle — no files in the backup folder")
-            if (done, total) != self.last_progress:
-                debug(f"Progress {done} of {total} files uploaded.")
-                self.last_progress = (done, total)
+            self.refresh_steps()
             self.root.after(2000, self.refresh_progress)
         except tk.TclError:
             return
