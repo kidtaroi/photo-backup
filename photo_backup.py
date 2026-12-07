@@ -561,7 +561,7 @@ def ask_secret(prompt, title="Photo Backup"):
                 buttons, text=label, command=command, width=10, font=(family, 12),
                 bg=THEME_PANEL, fg=THEME_TEXT, activebackground=THEME_BG,
                 relief="solid", bd=1, highlightthickness=0,
-                highlightbackground=THEME_BORDER, cursor="hand2",
+                highlightbackground=THEME_BORDER,
             ).pack(side="left", padx=6)
         dialog.transient(UI.root)
         dialog.grab_set()
@@ -1680,6 +1680,80 @@ def pick_ui_font_family(root):
     return "Helvetica"
 
 
+class FlatButton(tk.Frame):
+    """A button drawn from plain widgets.
+
+    macOS draws native buttons and ignores bg/fg on tk.Button, which made the
+    white label land on a light native button and become unreadable. Drawing
+    the button ourselves keeps the intended colours on every platform, while
+    still supporting text/command/state the way the rest of the code expects.
+    """
+
+    def __init__(self, parent, text="", command=None, font=None,
+                 bg=THEME_ACCENT, fg="#ffffff", hover=THEME_ACCENT_DARK,
+                 disabled_fg="#9a9a95", **kwargs):
+        super().__init__(parent, bg=bg, highlightthickness=0, bd=0, **kwargs)
+        self._bg = bg
+        self._fg = fg
+        self._hover = hover
+        self._disabled_fg = disabled_fg
+        self._command = command
+        self._enabled = True
+        self.label = tk.Label(
+            self, text=text, bg=bg, fg=fg, font=font,
+            padx=14, pady=10, anchor="center",
+        )
+        self.label.pack(fill="both", expand=True)
+        self.label.bind("<Button-1>", self._on_click)
+        self.label.bind("<Enter>", self._on_enter)
+        self.label.bind("<Leave>", self._on_leave)
+
+    def _on_click(self, _event=None):
+        if self._enabled and self._command:
+            self._command()
+
+    def _on_enter(self, _event=None):
+        if self._enabled:
+            self.label.configure(bg=self._hover)
+
+    def _on_leave(self, _event=None):
+        if self._enabled:
+            self.label.configure(bg=self._bg)
+
+    def invoke(self):
+        self._on_click()
+
+    def configure(self, **kwargs):
+        command = kwargs.pop("command", None)
+        if command is not None:
+            self._command = command
+        state = kwargs.pop("state", None)
+        if state is not None:
+            self._enabled = str(state) == "normal"
+            self.label.configure(fg=self._fg if self._enabled else self._disabled_fg)
+        text = kwargs.pop("text", None)
+        if text is not None:
+            self.label.configure(text=text)
+        font = kwargs.pop("font", None)
+        if font is not None:
+            self.label.configure(font=font)
+        if "bg" in kwargs:
+            self._bg = kwargs.pop("bg")
+            super().configure(bg=self._bg)
+            self.label.configure(bg=self._bg)
+        if kwargs:
+            super().configure(**kwargs)
+
+    config = configure
+
+    def cget(self, key):
+        if key == "text":
+            return self.label.cget("text")
+        if key == "state":
+            return "normal" if self._enabled else "disabled"
+        return super().cget(key)
+
+
 class App:
     def __init__(self):
         global UI
@@ -1693,19 +1767,19 @@ class App:
         self.backups_running = None
         self.demo = False
 
-        self.banner = tk.Frame(self.root, bg=ACCOUNT_COLORS["checking"][0])
-        self.banner.pack(fill="x", padx=14, pady=(10, 2))
+        self.banner = tk.Frame(self.root, bg=THEME_BG)
+        self.banner.pack(fill="x", padx=18, pady=(12, 0))
         self.banner_title = tk.Label(
             self.banner, text="Checking Google account…",
-            bg=ACCOUNT_COLORS["checking"][0], fg=ACCOUNT_COLORS["checking"][1],
-            anchor="w", justify="left", padx=12, pady=5,
+            bg=THEME_BG, fg=THEME_TEXT,
+            anchor="w", justify="left", pady=2,
             font=(self.family, 14, "bold"),
         )
         self.banner_title.pack(fill="x")
         self.banner_detail = tk.Label(
             self.banner, text="",
-            bg=ACCOUNT_COLORS["checking"][0], fg=ACCOUNT_COLORS["checking"][1],
-            anchor="w", justify="left", padx=12, pady=4, wraplength=740,
+            bg=THEME_BG, fg=THEME_MUTED,
+            anchor="w", justify="left", wraplength=800,
             font=(self.family, 12),
         )
         self.banner_detail.pack(fill="x")
@@ -1716,12 +1790,11 @@ class App:
         )
         self.step_label.pack(fill="x", padx=18, pady=(12, 4))
 
-        self.primary_button = tk.Button(
-            self.root, text="Connect Google account", command=lambda: self.start("signin"),
-            font=(self.family, 15, "bold"), bg=THEME_ACCENT, fg="#ffffff",
-            activebackground=THEME_ACCENT_DARK, activeforeground="#ffffff",
-            relief="flat", bd=0, padx=14, pady=10, cursor="hand2",
-            highlightthickness=0,
+        self.primary_button = FlatButton(
+            self.root, text="Connect Google account",
+            command=lambda: self.start("signin"),
+            font=(self.family, 15, "bold"),
+            bg=THEME_ACCENT, fg="#ffffff", hover=THEME_ACCENT_DARK,
         )
         self.primary_button.pack(fill="x", padx=18, pady=6)
         # Other code disables this handle while a task runs.
@@ -1731,7 +1804,7 @@ class App:
             self.root, text="▸ More options", command=self.toggle_more,
             relief="flat", bd=0, bg=THEME_BG, fg=THEME_ACCENT,
             activebackground=THEME_BG, activeforeground=THEME_ACCENT_DARK,
-            font=(self.family, 12), anchor="w", cursor="hand2", highlightthickness=0,
+            font=(self.family, 12), anchor="w", highlightthickness=0,
         )
         self.more_toggle.pack(anchor="w", padx=16)
 
@@ -1763,7 +1836,7 @@ class App:
                 font=(self.family, 11), bg=THEME_PANEL, fg=THEME_TEXT,
                 activebackground=THEME_BG, activeforeground=THEME_TEXT,
                 relief="solid", bd=1, highlightthickness=0,
-                highlightbackground=THEME_BORDER, cursor="hand2",
+                highlightbackground=THEME_BORDER,
             ).grid(row=index // 3, column=index % 3, padx=3, pady=3, sticky="ew")
         for column in range(3):
             buttons.columnconfigure(column, weight=1)
@@ -1867,11 +1940,11 @@ class App:
 
     def refresh_banner(self):
         if self.account_email is None:
-            background, foreground = ACCOUNT_COLORS["checking"]
+            foreground = ACCOUNT_COLORS["checking"][1]
             title = "Checking Google account…"
             detail = ""
         elif self.account_email:
-            background, foreground = ACCOUNT_COLORS["signed_in"]
+            foreground = ACCOUNT_COLORS["signed_in"][1]
             title = f"✓ Signed in as {self.account_email}"
             if self.backups_running is True:
                 detail = "Backups are running in the background. You can close this window."
@@ -1880,13 +1953,15 @@ class App:
             else:
                 detail = "You will not need to sign in again."
         else:
-            background, foreground = ACCOUNT_COLORS["signed_out"]
+            foreground = ACCOUNT_COLORS["signed_out"][1]
             title = "Not connected yet"
             detail = "This is a one-time step. Use a throwaway Google account, not your main one."
+        # A quiet line of text rather than a coloured block: the title takes a
+        # muted state tint, the detail stays neutral.
         for widget in (self.banner, self.banner_title, self.banner_detail):
-            widget.configure(bg=background)
+            widget.configure(bg=THEME_BG)
         self.banner_title.configure(text=title, fg=foreground)
-        self.banner_detail.configure(text=detail, fg=foreground)
+        self.banner_detail.configure(text=detail, fg=THEME_MUTED)
         self.refresh_guide()
 
     def start(self, action):
@@ -1927,7 +2002,7 @@ class App:
                 justify="left", bg=THEME_BG, fg=THEME_TEXT,
                 activebackground=THEME_BG, activeforeground=THEME_TEXT,
                 selectcolor=THEME_PANEL, font=(family, 12),
-                highlightthickness=0, cursor="hand2",
+                highlightthickness=0,
             ).pack(fill="x", padx=32, pady=2)
 
         heading("How do you want to add photos?")
@@ -1955,7 +2030,7 @@ class App:
             variable=reimport, anchor="w", justify="left", wraplength=560,
             bg=THEME_BG, fg=THEME_TEXT, activebackground=THEME_BG,
             activeforeground=THEME_TEXT, selectcolor=THEME_PANEL,
-            font=(family, 12), highlightthickness=0, cursor="hand2",
+            font=(family, 12), highlightthickness=0,
         ).pack(fill="x", padx=24, pady=(14, 0))
         tk.Label(
             dialog, text="The app remembers files already copied from this phone and skips them.",
@@ -1973,12 +2048,12 @@ class App:
             else:
                 self.start("import_" + selected)
 
-        tk.Button(
-            dialog, text="Continue", command=confirm, font=(family, 13, "bold"),
-            bg=THEME_ACCENT, fg="#ffffff", activebackground=THEME_ACCENT_DARK,
-            activeforeground="#ffffff", relief="flat", bd=0,
-            padx=18, pady=8, highlightthickness=0, cursor="hand2",
-        ).pack(pady=16)
+        continue_button = FlatButton(
+            dialog, text="Continue", command=confirm,
+            font=(family, 13, "bold"),
+            bg=THEME_ACCENT, fg="#ffffff", hover=THEME_ACCENT_DARK,
+        )
+        continue_button.pack(pady=16, padx=24, fill="x")
         dialog.transient(self.root)
         dialog.grab_set()
 
