@@ -1663,19 +1663,31 @@ class App:
         )
         self.banner_detail.pack(fill="x")
 
-        intro = (
-            "Back up photos from your phone or computer to Google Photos.\n\n"
-            "Use your own throwaway Google account. Sign in once, add photos to the\n"
-            "Desktop folder 'google-photos', and the app uploads them in the background.\n\n"
-            "Sign-in opens your normal browser and saves only the sign-in token, with\n"
-            "restricted permissions, in this computer's app data folder."
+        self.step_label = tk.Label(
+            self.root, text="", justify="left", anchor="w", wraplength=720,
+            font=("Helvetica", 12), fg="#3c4043",
         )
-        tk.Label(self.root, text=intro, justify="left", wraplength=720).pack(padx=18, pady=6)
+        self.step_label.pack(fill="x", padx=18, pady=(8, 2))
 
-        self.signin_button = tk.Button(self.root, text="Sign in with Google", command=lambda: self.start("signin"))
-        self.signin_button.pack(pady=3)
+        self.primary_button = tk.Button(
+            self.root, text="Connect Google account", command=lambda: self.start("signin"),
+            font=("Helvetica", 13, "bold"), bg="#1558d6", fg="white",
+            activebackground="#0d47a1", activeforeground="white",
+            relief="flat", bd=0, padx=14, pady=9, cursor="hand2",
+        )
+        self.primary_button.pack(fill="x", padx=18, pady=6)
+        # Other code disables this handle while a task runs.
+        self.signin_button = self.primary_button
 
-        buttons = tk.Frame(self.root)
+        self.more_toggle = tk.Button(
+            self.root, text="▸ More options", command=self.toggle_more,
+            relief="flat", bd=0, fg="#1558d6", activeforeground="#0d47a1",
+            anchor="w", cursor="hand2",
+        )
+        self.more_toggle.pack(anchor="w", padx=16)
+
+        self.more_frame = tk.Frame(self.root)
+        buttons = tk.Frame(self.more_frame)
         buttons.pack(fill="x", padx=14, pady=3)
         entries = [
             ("Add photos", self.choose_import),
@@ -1703,12 +1715,12 @@ class App:
         for column in range(3):
             buttons.columnconfigure(column, weight=1)
 
-        progress_frame = tk.Frame(self.root)
-        progress_frame.pack(fill="x", padx=18, pady=(8, 2))
-        tk.Label(progress_frame, text="Backup progress", font=("Helvetica", 10, "bold")).pack(anchor="w")
-        self.progress = ttk.Progressbar(progress_frame, mode="determinate")
+        self.progress_frame = tk.Frame(self.root)
+        self.progress_frame.pack(fill="x", padx=18, pady=(8, 2))
+        tk.Label(self.progress_frame, text="Backup progress", font=("Helvetica", 10, "bold")).pack(anchor="w")
+        self.progress = ttk.Progressbar(self.progress_frame, mode="determinate")
         self.progress.pack(fill="x", pady=3)
-        self.progress_label = tk.Label(progress_frame, text="Idle", anchor="w")
+        self.progress_label = tk.Label(self.progress_frame, text="Idle", anchor="w")
         self.progress_label.pack(fill="x")
 
         tk.Label(self.root, text="Activity log", font=("Helvetica", 10, "bold")).pack(anchor="w", padx=18, pady=(8, 2))
@@ -1725,6 +1737,38 @@ class App:
         self.status.insert("end", text + "\n")
         self.status.see("end")
         self.status.configure(state="disabled")
+
+    def toggle_more(self):
+        if self.more_frame.winfo_manager():
+            self.more_frame.pack_forget()
+            self.more_toggle.configure(text="▸ More options")
+        else:
+            self.more_frame.pack(fill="x", before=self.progress_frame)
+            self.more_toggle.configure(text="▾ More options")
+
+    def refresh_guide(self):
+        """Show one plain-English next step and make the primary button match it."""
+        if self.account_email is None:
+            step = "Checking your Google account…"
+            label, command = "Please wait…", None
+        elif not self.account_email:
+            step = (
+                "Step 1 of 3 — Connect your Google account.\n"
+                "Click the blue button. Sign in with a throwaway Google account (not your "
+                "main one) and click 'I agree'. You only do this once."
+            )
+            label, command = "Connect Google account", lambda: self.start("signin")
+        else:
+            step = (
+                "Step 2 of 3 — Add your photos.\n"
+                "Connect your phone, or copy photos into the 'google-photos' folder on "
+                "your Desktop. They upload automatically."
+            )
+            label, command = "Add photos from phone", self.choose_import
+
+        self.step_label.configure(text=step)
+        self.primary_button.configure(text=label, command=command or (lambda: None))
+        self.primary_button.configure(state="normal" if command else "disabled")
 
     def sync_banner(self):
         with _banner_lock:
@@ -1745,19 +1789,20 @@ class App:
             background, foreground = ACCOUNT_COLORS["signed_in"]
             title = f"✓ Signed in as {self.account_email}"
             if self.backups_running is True:
-                detail = "You do not need to sign in again. Background backups are running."
+                detail = "Backups are running in the background. You can close this window."
             elif self.backups_running is False:
-                detail = "You do not need to sign in again. Background backups are stopped."
+                detail = "Backups are paused. Open More options and click Start backups."
             else:
-                detail = "You do not need to sign in again."
+                detail = "You will not need to sign in again."
         else:
             background, foreground = ACCOUNT_COLORS["signed_out"]
-            title = "Not signed in"
-            detail = "Click Sign in with Google once. After that, the app remembers the account."
+            title = "Not connected yet"
+            detail = "This is a one-time step. Use a throwaway Google account, not your main one."
         for widget in (self.banner, self.banner_title, self.banner_detail):
             widget.configure(bg=background)
         self.banner_title.configure(text=title, fg=foreground)
         self.banner_detail.configure(text=detail, fg=foreground)
+        self.refresh_guide()
 
     def start(self, action):
         self.signin_button.configure(state="disabled")
@@ -1785,18 +1830,18 @@ class App:
         tk.Label(dialog, text="How do you want to add photos?", font=("Helvetica", 11, "bold")).pack(pady=(10, 4))
         method = tk.StringVar(value="wired")
         for text, value in [
-            ("Android phone, USB cable (wired ADB)", "wired"),
-            ("Android phone, Wi-Fi (wireless ADB)", "wireless"),
-            ("Manually paste photos into the folder", "manual"),
+            ("Android phone with a USB cable (easiest)", "wired"),
+            ("Android phone over Wi-Fi (no cable)", "wireless"),
+            ("Copy the photos into the folder myself", "manual"),
         ]:
             tk.Radiobutton(dialog, text=text, variable=method, value=value, anchor="w", justify="left").pack(fill="x", padx=24, pady=2)
 
-        tk.Label(dialog, text="Which phone folders should be scanned?", font=("Helvetica", 11, "bold")).pack(pady=(12, 4))
+        tk.Label(dialog, text="Which photos should it copy?", font=("Helvetica", 11, "bold")).pack(pady=(12, 4))
         scope = tk.StringVar(value=IMPORT_SCOPE)
         for text, value in [
-            ("Camera folders only, skip screenshots and messaging images", "camera"),
-            ("All photo folders except screenshots and messaging images", "all_except"),
-            ("Everything with photo or video extensions", "everything"),
+            ("Only photos taken with the camera (skip screenshots and chats)", "camera"),
+            ("All photos and videos, except screenshots and chats", "all_except"),
+            ("Everything, including screenshots and chats", "everything"),
         ]:
             tk.Radiobutton(dialog, text=text, variable=scope, value=value, anchor="w", justify="left").pack(fill="x", padx=24, pady=2)
 
@@ -1836,7 +1881,8 @@ class App:
         if any(t.is_alive() for t in threading.enumerate() if t.name != "MainThread"):
             self.root.after(250, self.poll)
         else:
-            self.signin_button.configure(state="normal")
+            # Re-enable whatever the current step's primary action is.
+            self.refresh_guide()
 
     def refresh_progress(self):
         try:
